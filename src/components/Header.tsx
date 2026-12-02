@@ -23,11 +23,12 @@ import {
   CheckCircle2,
   AlertTriangle,
   AlertCircle,
+  FileSpreadsheet,
 } from 'lucide-react';
 
 interface HeaderProps {
   currentUser: User;
-  activeTab: 'projects' | 'project_list' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest';
+  activeTab: 'projects' | 'project_list' | 'forms' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest';
   onOpenMobileMenu: () => void;
   notifications?: UserNotification[];
   pushPermission?: NotificationPermission | 'unsupported';
@@ -74,6 +75,8 @@ export const Header: React.FC<HeaderProps> = ({
         return { title: 'کارتابل پروژه‌های من', icon: Layers, desc: 'فقط پروژه‌هایی که در گردش کار یا رای‌گیری به شما ارجاع شده و نیازمند اقدام شما هستند' };
       case 'project_list':
         return { title: 'فهرست جامع پروژه‌ها', icon: FolderKanban, desc: 'مشاهده کل پروژه‌های ثبت‌شده در سامانه، جستجو، فیلتر وضعیت و مدیریت پرونده‌ها' };
+      case 'forms':
+        return { title: 'فرم‌های سازمانی و فرم‌ساز', icon: FileSpreadsheet, desc: 'تکمیل فرم‌های دلخواه، طراحی فرم‌ساز پویا و پیگیری فرم‌ها در گردش کار' };
       case 'structures':
         return { title: 'مدیریت ساختار سازمانی', icon: FolderTree, desc: 'تعریف ساختارها (مانند ماموریت، مرخصی، مالی)، چیدمان درختی سمت‌ها و انتصاب پرسنل' };
       case 'workflows':

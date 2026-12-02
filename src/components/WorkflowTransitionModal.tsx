@@ -260,6 +260,8 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
 
   const visibleActionCount = [allowApprove, allowRevision, allowReject].filter(Boolean).length;
 
+  const isFormRecord = project.recordKind === 'FORM';
+  const recordNoun = isFormRecord ? 'فرم' : 'پروژه';
   const allowStepAttachmentUpload =
     !isCompletedOrRejected &&
     (isCreatorRevisionTurn || currentStep?.config?.allowAttachmentUploadInStep !== false);
@@ -267,7 +269,10 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
     allowStepAttachmentUpload &&
     (isAssignee ||
       isAdminOverriding ||
-      hasPerm(currentUser, ['projects.edit', 'project_list.edit']));
+      (isFormRecord
+        ? hasPerm(currentUser, ['forms.edit', 'projects.edit', 'project_list.edit']) ||
+          (hasPerm(currentUser, 'forms.submit') && currentUser.id === project.createdById)
+        : hasPerm(currentUser, ['projects.edit', 'project_list.edit'])));
 
   const requireAttachment =
     !isCreatorRevisionTurn && Boolean(currentStep?.config?.requireAttachment);
@@ -365,7 +370,9 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
             </div>
             <div className="min-w-0">
               <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
-                ارجاع و گردش کار سازمانی پروژه
+                {isFormRecord
+                  ? `ارجاع و گردش کار فرم${project.formTitle ? ` (${project.formTitle})` : ''}`
+                  : 'ارجاع و گردش کار سازمانی پروژه'}
               </h3>
               <p className="text-[11px] sm:text-xs text-blue-700 font-semibold truncate">
                 {project.code} — {project.title}
@@ -430,7 +437,7 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
                 rawStepOrder === st.stepOrder;
               const stepPosText =
                 st.config?.assigneeMode === 'CREATOR'
-                  ? 'ثبت‌کننده اولیه پروژه'
+                  ? `ثبت‌کننده اولیه ${recordNoun}`
                   : st.positions && st.positions.length > 0
                   ? st.positions.map((p) => p.title).join('، ')
                   : st.positionTitle || 'بدون سمت';
@@ -640,7 +647,7 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
             <div className="p-4 sm:p-5 space-y-4">
           {isCompletedOrRejected && (
             <div className="p-3.5 rounded-2xl bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold">
-              این پروژه پیش‌تر در گردش کار {project.status === 'APPROVED' ? 'تصویب نهایی' : 'رد و مختومه'} شده است و امکان ثبت اقدام جدید ندارد.
+              این {recordNoun} پیش‌تر در گردش کار {project.status === 'APPROVED' ? 'تصویب نهایی' : 'رد و مختومه'} شده است و امکان ثبت اقدام جدید ندارد.
             </div>
           )}
 
@@ -696,9 +703,9 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
               (isCreatorAssignedStep && currentStep?.config?.approveTarget !== 'END_APPROVED')) && (
               <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 flex flex-wrap items-center justify-between gap-2.5 text-xs">
                 <div className="text-indigo-950 font-medium leading-relaxed">
-                  <strong className="font-bold block">ویرایش مشخصات پروژه</strong>
+                  <strong className="font-bold block">ویرایش مشخصات {recordNoun}</strong>
                   <span className="text-[11px] text-indigo-800">
-                    فایل‌های پروژه را می‌توانید مستقیماً در کادر پیوست زیر بارگذاری کنید؛ برای ویرایش عنوان، بودجه یا توضیحات روی دکمه روبه‌رو کلیک کنید.
+                    فایل‌های {recordNoun} را می‌توانید مستقیماً در کادر پیوست زیر بارگذاری کنید؛ برای ویرایش فیلدها و مشخصات روی دکمه روبه‌رو کلیک کنید.
                   </span>
                 </div>
                 <button
@@ -710,7 +717,7 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition cursor-pointer shrink-0"
                 >
                   <Edit3 className="w-3.5 h-3.5" />
-                  <span>ویرایش مشخصات پروژه</span>
+                  <span>ویرایش مشخصات {recordNoun}</span>
                 </button>
               </div>
             )}

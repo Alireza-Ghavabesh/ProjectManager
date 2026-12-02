@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { User, SystemSetting, SmsRule, SmsLog, SmsEventType, SmsTargetType, Position } from '../types';
+import { User, UserGroup, SystemSetting, SmsRule, SmsLog, SmsEventType, SmsTargetType, Position } from '../types';
 import { api, fileToBase64 } from '../services/api';
 import { hasPerm, hasAnyPerm } from '../utils/permissions';
 import { 
@@ -30,7 +30,9 @@ import {
   Layers,
   Users,
   Eye,
-  Radio
+  Radio,
+  KeyRound,
+  UserPlus
 } from 'lucide-react';
 
 interface SystemSettingsViewProps {
@@ -47,7 +49,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
   const canSaveSmsGateway = canEditSettings || canEditSms;
   const canSendTestSms = canCreateSms || canEditSms;
 
-  const [activeTab, setActiveTab] = useState<'DEADLINE' | 'SMS' | 'BRANDING'>(() =>
+  const [activeTab, setActiveTab] = useState<'DEADLINE' | 'AUTH' | 'SMS' | 'BRANDING'>(() =>
     !canViewSettings && canViewSms ? 'SMS' : 'DEADLINE'
   );
   
@@ -57,6 +59,8 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
     default_deadline_days: '14',
     allow_creator_extension: 'true',
     max_file_size_mb: '1024',
+    auth_login_mode: 'BOTH',
+    default_user_group_ids: '[]',
     sms_enabled: 'false',
     sms_provider: 'kavenegar',
     sms_api_key: '',
@@ -72,10 +76,11 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [error, setError] = useState('');
 
-  // SMS Rules & Logs state
+  // SMS Rules, Logs, Positions & User Groups state
   const [smsRules, setSmsRules] = useState<SmsRule[]>([]);
   const [smsLogs, setSmsLogs] = useState<SmsLog[]>([]);
   const [positions, setPositions] = useState<Position[]>([]);
+  const [userGroups, setUserGroups] = useState<UserGroup[]>([]);
   const [showRuleModal, setShowRuleModal] = useState(false);
   const [editingRule, setEditingRule] = useState<SmsRule | null>(null);
 
@@ -102,7 +107,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
   const [ruleEnabled, setRuleEnabled] = useState(true);
 
   useEffect(() => {
-    if ((activeTab === 'DEADLINE' || activeTab === 'BRANDING') && !canViewSettings && canViewSms) {
+    if ((activeTab === 'DEADLINE' || activeTab === 'AUTH' || activeTab === 'BRANDING') && !canViewSettings && canViewSms) {
       setActiveTab('SMS');
     } else if (activeTab === 'SMS' && !canViewSms && canViewSettings) {
       setActiveTab('DEADLINE');
@@ -113,11 +118,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
     setLoading(true);
     setError('');
     try {
-      const [settingsRes, rulesRes, logsRes, posRes] = await Promise.all([
+      const [settingsRes, rulesRes, logsRes, posRes, groupsRes] = await Promise.all([
         api.getSettings(),
         api.getSmsRules().catch(() => []),
         api.getSmsLogs().catch(() => []),
         api.getPositions().catch(() => []),
+        api.getGroups().catch(() => []),
       ]);
 
       if (settingsRes?.settings) {
@@ -132,6 +138,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
       setSmsRules(rulesRes || []);
       setSmsLogs(logsRes || []);
       setPositions(posRes || []);
+      setUserGroups(groupsRes || []);
     } catch (e: any) {
       setError(e.message || 'خطا در بارگذاری اطلاعات');
     } finally {
@@ -184,6 +191,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
             login_title: settings.login_title,
             login_subtitle: settings.login_subtitle,
             login_logo_url: settings.login_logo_url,
+            auth_login_mode: res?.settings?.auth_login_mode || settings.auth_login_mode,
           }
         }));
       }
@@ -404,6 +412,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
       case 'PASSWORD_RESET':
         return <span className="px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold">صدور رمز عبور جدید</span>;
       default:
+        if (String(event) === 'OTP_LOGIN') {
+          return <span className="px-2 py-0.5 rounded-lg bg-cyan-50 text-cyan-700 border border-cyan-200 text-[11px] font-bold">کد تایید ورود با موبایل</span>;
+        }
         return <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 text-[11px]">{event}</span>;
     }
   };
@@ -491,6 +502,21 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
           >
             <Clock className="w-4 h-4" />
             <span>مهلت و ضوابط ارزیابی و حجم فایل</span>
+          </button>
+        )}
+
+        {canViewSettings && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('AUTH')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition cursor-pointer ${
+              activeTab === 'AUTH'
+                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-500/20'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            <KeyRound className="w-4 h-4" />
+            <span>ورود، موبایل و عضویت کاربران</span>
           </button>
         )}
 
@@ -758,6 +784,249 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
         </form>
       )}
 
+      {/* ================= TAB: AUTH LOGIN MODE & DEFAULT USER GROUPS ================= */}
+      {activeTab === 'AUTH' && (() => {
+        let selectedGroupIds: string[] = [];
+        try {
+          const parsed = JSON.parse(settings.default_user_group_ids || '[]');
+          if (Array.isArray(parsed)) selectedGroupIds = parsed.map((id) => String(id));
+        } catch {
+          selectedGroupIds = [];
+        }
+
+        const toggleDefaultGroup = (groupId: string) => {
+          if (!canEditSettings) return;
+          const exists = selectedGroupIds.includes(groupId);
+          const next = exists
+            ? selectedGroupIds.filter((id) => id !== groupId)
+            : [...selectedGroupIds, groupId];
+          handleTextChange('default_user_group_ids', JSON.stringify(next));
+        };
+
+        const normalizedAdminPhone = String(currentUser.phone || '')
+          .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+          .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+          .replace(/[\s\-().]/g, '');
+        const adminHasValidMobile = /^(?:\+?98|0098|0)?9\d{9}$/.test(normalizedAdminPhone);
+        const smsLiveConfigured = settings.sms_enabled === 'true' && Boolean(settings.sms_api_key?.trim());
+
+        const loginModes: Array<{
+          id: 'BOTH' | 'USERNAME_ONLY' | 'MOBILE_ONLY';
+          title: string;
+          desc: string;
+          badge: string;
+        }> = [
+          {
+            id: 'BOTH',
+            title: 'ورود با نام کاربری و شماره موبایل',
+            desc: 'کاربران می‌توانند هم با نام کاربری و رمز عبور وارد شوند و هم با شماره موبایل و کد یک‌بارمصرف پیامکی (ورود یا ثبت‌نام خودکار).',
+            badge: 'پیشنهادی',
+          },
+          {
+            id: 'USERNAME_ONLY',
+            title: 'فقط با نام کاربری و رمز عبور',
+            desc: 'ورود و ثبت‌نام با شماره موبایل غیرفعال می‌شود و تنها کاربرانی که نام کاربری و رمز عبور دارند وارد سامانه می‌شوند.',
+            badge: 'حالت کلاسیک',
+          },
+          {
+            id: 'MOBILE_ONLY',
+            title: 'فقط ورود / ثبت‌نام با شماره موبایل',
+            desc: 'فرم نام کاربری و رمز عبور مخفی شده و تمام کاربران فقط از طریق شماره موبایل و کد تایید پیامکی وارد یا عضو سامانه می‌شوند.',
+            badge: 'موبایل‌محور',
+          },
+        ];
+
+        return (
+          <form onSubmit={handleSave} className="space-y-6">
+            {/* Section 1: Login Mode */}
+            <div className="p-6 rounded-3xl bg-white border border-slate-200/90 shadow-xs space-y-5">
+              <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-100 flex-wrap">
+                <div className="flex items-center gap-2.5">
+                  <KeyRound className="w-5 h-5 text-indigo-600" />
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      نحوه ورود و ثبت‌نام کاربران در صفحه لاگین
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      مشخص کنید صفحه ورود به کدام روش‌ها فعال باشد. هنگام ورود با موبایل، در صورت نبودن کاربر، حساب جدید به‌صورت خودکار ایجاد می‌شود.
+                    </p>
+                  </div>
+                </div>
+
+                <span
+                  className={`text-[11px] font-bold px-3 py-1 rounded-xl border ${
+                    smsLiveConfigured
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {smsLiveConfigured
+                    ? 'درگاه پیامک واقعی برای ارسال کد فعال است'
+                    : 'حالت تست درگاه پیامک (کد تایید روی صفحه ورود نمایش داده می‌شود)'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                {loginModes.map((item) => {
+                  const selected = (settings.auth_login_mode || 'BOTH') === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={!canEditSettings}
+                      onClick={() => handleTextChange('auth_login_mode', item.id)}
+                      className={`text-right p-4 rounded-2xl border-2 transition cursor-pointer flex flex-col justify-between gap-3 disabled:opacity-70 ${
+                        selected
+                          ? 'bg-indigo-50/70 border-indigo-600 shadow-sm'
+                          : 'bg-slate-50/70 border-slate-200 hover:border-slate-300 hover:bg-white'
+                      }`}
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                              selected
+                                ? 'border-indigo-600 bg-indigo-600 text-white'
+                                : 'border-slate-300 bg-white'
+                            }`}
+                          >
+                            {selected && <Check className="w-3 h-3" />}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-lg border ${
+                              selected
+                                ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
+                                : 'bg-white text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {item.badge}
+                          </span>
+                        </div>
+                        <div className="text-xs sm:text-sm font-black text-slate-900">
+                          {item.title}
+                        </div>
+                        <p className="text-[11px] text-slate-600 leading-relaxed">
+                          {item.desc}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {settings.auth_login_mode === 'MOBILE_ONLY' && !adminHasValidMobile && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-start gap-2.5">
+                  <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="leading-relaxed">
+                    <strong>توجه مهم:</strong> در حال حاضر برای حساب کاربری شما شماره موبایل معتبری ثبت نشده است. پیش از فعال‌سازی حالت «فقط شماره موبایل»، حتماً در بخش مدیریت کاربران شماره موبایل خود را ثبت کنید تا در ورود بعدی دچار مشکل نشوید.
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Section 2: Default User Groups for New Users */}
+            <div className="p-6 rounded-3xl bg-white border border-slate-200/90 shadow-xs space-y-5">
+              <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-100 flex-wrap">
+                <div className="flex items-center gap-2.5">
+                  <UserPlus className="w-5 h-5 text-indigo-600" />
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      عضویت خودکار کاربران جدید در گروه‌های کاربری
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      هر کاربر جدیدی که در سامانه ایجاد شود (چه توسط مدیر و چه با ثبت‌نام خودکار از طریق شماره موبایل)، به شکل خودکار عضو گروه‌های انتخاب‌شده زیر می‌شود و دسترسی‌های آن‌ها را دریافت می‌کند.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold px-3 py-1 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200">
+                    {selectedGroupIds.length === 0
+                      ? 'بدون گروه پیش‌فرض'
+                      : `${selectedGroupIds.length.toLocaleString('fa-IR')} گروه انتخاب شده`}
+                  </span>
+                  {canEditSettings && selectedGroupIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleTextChange('default_user_group_ids', '[]')}
+                      className="px-2.5 py-1 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-[11px] font-bold transition cursor-pointer"
+                    >
+                      پاک کردن انتخاب
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {userGroups.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {userGroups.map((group) => {
+                    const isChecked = selectedGroupIds.includes(group.id);
+                    return (
+                      <label
+                        key={group.id}
+                        className={`p-3.5 rounded-2xl border transition flex items-start gap-3 ${
+                          canEditSettings ? 'cursor-pointer' : 'cursor-default opacity-80'
+                        } ${
+                          isChecked
+                            ? 'bg-indigo-50/70 border-indigo-500 shadow-2xs'
+                            : 'bg-slate-50/70 border-slate-200 hover:border-slate-300 hover:bg-white'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          disabled={!canEditSettings}
+                          onChange={() => toggleDefaultGroup(group.id)}
+                          className="mt-1 rounded text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                        />
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: group.color || '#4f46e5' }}
+                            />
+                            <span className="text-xs font-bold text-slate-900 truncate">
+                              {group.title}
+                            </span>
+                          </div>
+                          {group.description && (
+                            <p className="text-[11px] text-slate-500 line-clamp-2">
+                              {group.description}
+                            </p>
+                          )}
+                          <div className="flex items-center gap-2 text-[10px] text-slate-500 pt-0.5">
+                            <span>{(group.memberCount ?? 0).toLocaleString('fa-IR')} عضو</span>
+                            <span>•</span>
+                            <span>{(group.permissionCount ?? group.permissions?.length ?? 0).toLocaleString('fa-IR')} دسترسی</span>
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="p-6 text-center rounded-2xl bg-slate-50 border border-dashed border-slate-300 text-slate-500 text-xs">
+                  هنوز هیچ گروه کاربری تعریف نشده است. می‌توانید ابتدا از بخش «مدیریت گروه‌ها و دسترسی‌ها» گروه بسازید و سپس اینجا انتخاب کنید.
+                </div>
+              )}
+            </div>
+
+            {canEditSettings && (
+              <div className="flex items-center justify-end gap-3 pt-2">
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-6 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 active:scale-98 text-white font-bold text-xs sm:text-sm shadow-md shadow-indigo-500/20 transition cursor-pointer flex items-center gap-2 disabled:opacity-50"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{saving ? 'در حال ذخیره...' : 'ذخیره تنظیمات ورود و عضویت'}</span>
+                </button>
+              </div>
+            )}
+          </form>
+        );
+      })()}
+
       {/* ================= TAB 2: SMS API & CONDITIONAL RULES ================= */}
       {activeTab === 'SMS' && (
         <div className="space-y-6">
@@ -949,6 +1218,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
                   </button>
                 </div>
               </div>
+              <p className="text-[11px] text-slate-500">
+                عبارت «لغو۱۱» به‌صورت خودکار در انتهای همه پیامک‌های سامانه درج می‌شود.
+              </p>
 
               {testResult && (
                 <div
@@ -1599,6 +1871,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
                   className="w-full rounded-xl bg-white border border-slate-300 px-3.5 py-2 text-xs text-slate-900 focus:outline-none focus:border-indigo-500 shadow-2xs leading-relaxed"
                   required
                 />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  عبارت «لغو۱۱» به‌صورت خودکار هنگام ثبت و ارسال در انتهای پیامک اضافه می‌شود.
+                </p>
               </div>
 
               {/* Description */}

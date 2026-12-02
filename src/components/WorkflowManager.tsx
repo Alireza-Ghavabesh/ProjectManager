@@ -4135,6 +4135,9 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                                     placeholder="خالی = استفاده از متن اصلی"
                                     className="w-full rounded bg-white border border-emerald-200 px-2 py-1 text-[11px]"
                                   />
+                                  <p className="text-[10px] text-emerald-700 mt-0.5">
+                                    عبارت «لغو۱۱» به‌طور خودکار به انتهای همه پیامک‌ها اضافه می‌شود.
+                                  </p>
                                 </div>
                               )}
                               {rule.channels.includes('CARTABLE') && (

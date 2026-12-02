@@ -1,9 +1,9 @@
 import express, { Request, Response } from 'express';
 import { db, generateOfflineAvatarSvg, generateUniqueWorkflowTrackingCode } from './db.js';
-import { randomUUID } from 'crypto';
-import { createJwtToken, verifyJwtToken } from './jwt.js';
+import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'crypto';
+import { createJwtToken, getServerHmacSecret, verifyJwtToken } from './jwt.js';
 import { isDeadlineExpired } from '../utils/formatters.js';
-import { triggerSmsForEvent, sendSmsViaProvider } from './sms.js';
+import { triggerSmsForEvent, sendSmsViaProvider, appendSmsCancelFooter } from './sms.js';
 import {
   dispatchWorkflowNotifications,
   registerNotificationClient,
@@ -338,11 +338,117 @@ function sanitizeWorkflowLogsForViewer(
   });
 }
 
+function toEnglishDigits(input: string): string {
+  return String(input || '')
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+}
+
+function normalizeIranMobile(raw: any): string | null {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  let cleaned = toEnglishDigits(String(raw)).replace(/[\s\-().]/g, '').trim();
+  if (!cleaned) return null;
+  if (cleaned.startsWith('0098')) {
+    cleaned = '0' + cleaned.slice(4);
+  } else if (cleaned.startsWith('+98')) {
+    cleaned = '0' + cleaned.slice(3);
+  } else if (cleaned.startsWith('98') && cleaned.length === 12) {
+    cleaned = '0' + cleaned.slice(2);
+  } else if (cleaned.startsWith('9') && cleaned.length === 10) {
+    cleaned = '0' + cleaned;
+  }
+  if (!/^09\d{9}$/.test(cleaned)) return null;
+  return cleaned;
+}
+
+type AuthLoginMode = 'BOTH' | 'USERNAME_ONLY' | 'MOBILE_ONLY';
+
+function getAuthLoginMode(): AuthLoginMode {
+  try {
+    const row = db
+      .prepare("SELECT value FROM system_settings WHERE key = 'auth_login_mode'")
+      .get() as { value?: string } | undefined;
+    if (row?.value === 'USERNAME_ONLY' || row?.value === 'MOBILE_ONLY') {
+      return row.value;
+    }
+  } catch (e) {}
+  return 'BOTH';
+}
+
+function getDefaultUserGroupIds(): string[] {
+  try {
+    const row = db
+      .prepare("SELECT value FROM system_settings WHERE key = 'default_user_group_ids'")
+      .get() as { value?: string } | undefined;
+    if (!row?.value) return [];
+    let parsed: any = [];
+    try {
+      parsed = JSON.parse(row.value);
+    } catch {
+      parsed = row.value
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+    if (!Array.isArray(parsed)) return [];
+    const candidateIds = Array.from(
+      new Set(
+        parsed
+          .filter((x) => typeof x === 'string' && x.trim().length > 0)
+          .map((x) => x.trim())
+      )
+    );
+    if (candidateIds.length === 0) return [];
+    const existingRows = db.prepare('SELECT id FROM user_groups').all() as Array<{ id: string }>;
+    const existingSet = new Set(existingRows.map((g) => g.id));
+    return candidateIds.filter((id) => existingSet.has(id));
+  } catch (e) {
+    return [];
+  }
+}
+
+function assignDefaultGroupsToUser(userId: string): string[] {
+  const defaultGroupIds = getDefaultUserGroupIds();
+  if (defaultGroupIds.length === 0) return [];
+  const insMem = db.prepare(
+    'INSERT OR IGNORE INTO user_group_members (groupId, userId) VALUES (?, ?)'
+  );
+  for (const gid of defaultGroupIds) {
+    insMem.run(gid, userId);
+  }
+  return defaultGroupIds;
+}
+
+function getUserAssignedGroups(userId: string) {
+  return db
+    .prepare(`
+      SELECT ug.id, ug.title, COALESCE(ug.color, 'indigo') as color
+      FROM user_group_members ugm
+      JOIN user_groups ug ON ugm.groupId = ug.id
+      WHERE ugm.userId = ?
+      ORDER BY ug.title ASC
+    `)
+    .all(userId);
+}
+
+function hashOtpCode(phone: string, code: string): string {
+  return createHmac('sha256', getServerHmacSecret())
+    .update(`${phone}:${code}`)
+    .digest('hex');
+}
+
 // --------------------------------------------------------------------------
 // 1. AUTH & USERS
 // --------------------------------------------------------------------------
 
 apiRouter.post('/auth/login', (req: Request, res: Response) => {
+  const loginMode = getAuthLoginMode();
+  if (loginMode === 'MOBILE_ONLY') {
+    return res.status(403).json({
+      error: 'ورود با نام کاربری در تنظیمات سامانه غیرفعال شده است. لطفاً با شماره موبایل وارد شوید.',
+    });
+  }
+
   const { username, password } = req.body;
   if (!username || !password) {
     return res.status(400).json({ error: 'نام کاربری و رمز عبور الزامی است.' });
@@ -361,13 +467,247 @@ apiRouter.post('/auth/login', (req: Request, res: Response) => {
   }
 
   const permissions = getUserPermissionsList(user);
-  const fullUser = { ...user, permissions };
+  const groups = getUserAssignedGroups(user.id);
+  const fullUser = { ...user, permissions, groups };
   const token = createJwtToken({
     sub: user.id,
     username: user.username,
     role: user.role,
   });
   res.json({ token, user: fullUser });
+});
+
+// Mobile OTP Step 1: Send verification code via SMS (login or auto-register)
+apiRouter.post('/auth/mobile/send-otp', async (req: Request, res: Response) => {
+  const loginMode = getAuthLoginMode();
+  if (loginMode === 'USERNAME_ONLY') {
+    return res.status(403).json({
+      error: 'ورود و ثبت‌نام با شماره موبایل در تنظیمات سامانه غیرفعال شده است.',
+    });
+  }
+
+  const normalizedPhone = normalizeIranMobile(req.body?.phone);
+  if (!normalizedPhone) {
+    return res.status(400).json({
+      error: 'لطفاً شماره موبایل معتبر ۱۱ رقمی (شروع با 09) وارد فرمایید.',
+    });
+  }
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  // Rate limit: 60s cooldown between OTP requests for the same phone
+  const existingOtp = db
+    .prepare('SELECT lastSentAt FROM mobile_otp_codes WHERE phone = ?')
+    .get(normalizedPhone) as { lastSentAt?: string } | undefined;
+  if (existingOtp?.lastSentAt) {
+    const elapsedSec = Math.floor((nowMs - new Date(existingOtp.lastSentAt).getTime()) / 1000);
+    if (elapsedSec < 60) {
+      const waitSeconds = 60 - elapsedSec;
+      return res.status(429).json({
+        error: `لطفاً ${waitSeconds} ثانیه دیگر برای ارسال مجدد کد تایید صبر کنید.`,
+        waitSeconds,
+      });
+    }
+  }
+
+  const otpCode = String(randomInt(100000, 1000000));
+  const codeHash = hashOtpCode(normalizedPhone, otpCode);
+  const expiresAt = new Date(nowMs + 5 * 60 * 1000).toISOString();
+
+  db.prepare(`
+    INSERT INTO mobile_otp_codes (phone, codeHash, expiresAt, attempts, lastSentAt, createdAt)
+    VALUES (?, ?, ?, 0, ?, ?)
+    ON CONFLICT(phone) DO UPDATE SET
+      codeHash = excluded.codeHash,
+      expiresAt = excluded.expiresAt,
+      attempts = 0,
+      lastSentAt = excluded.lastSentAt,
+      createdAt = excluded.createdAt
+  `).run(normalizedPhone, codeHash, expiresAt, nowIso, nowIso);
+
+  const settingRows = db
+    .prepare("SELECT key, value FROM system_settings WHERE key LIKE 'sms_%' OR key = 'login_title'")
+    .all() as Array<{ key: string; value: string }>;
+  const settingsMap: Record<string, string> = {};
+  for (const row of settingRows) {
+    settingsMap[row.key] = row.value;
+  }
+
+  const appTitle = settingsMap.login_title?.trim() || 'سامانه شورا';
+  const otpMessage = appendSmsCancelFooter(`کد تایید ورود به ${appTitle}: ${otpCode}\nمدت اعتبار: ۵ دقیقه`);
+
+  let sendResult: { success: boolean; providerResponse: string; simulated: boolean };
+  if (settingsMap.sms_enabled === 'false' || !(settingsMap.sms_api_key || '').trim()) {
+    sendResult = {
+      success: true,
+      simulated: true,
+      providerResponse: `ارسال آزمایشی کد تایید (درگاه پیامک فعال/پیکربندی نشده است — شماره: ${normalizedPhone})`,
+    };
+  } else {
+    sendResult = await sendSmsViaProvider(normalizedPhone, otpMessage, settingsMap);
+  }
+
+  try {
+    db.prepare(`
+      INSERT INTO sms_logs (id, ruleId, recipientPhone, recipientName, message, eventType, status, providerResponse, sentAt)
+      VALUES (?, NULL, ?, NULL, ?, 'OTP_LOGIN', ?, ?, ?)
+    `).run(
+      `sms-${randomUUID().substring(0, 8)}`,
+      normalizedPhone,
+      sendResult.simulated
+        ? appendSmsCancelFooter(`کد تایید ورود به ${appTitle} (آزمایشی)`)
+        : appendSmsCancelFooter(`کد تایید ورود به ${appTitle}`),
+      sendResult.success ? (sendResult.simulated ? 'SIMULATED' : 'SENT') : 'FAILED',
+      sendResult.providerResponse || '',
+      nowIso
+    );
+  } catch (e) {}
+
+  if (!sendResult.success && !sendResult.simulated) {
+    return res.status(502).json({
+      error: 'ارسال پیامک کد تایید ناموفق بود. لطفاً تنظیمات درگاه پیامک را بررسی کنید.',
+    });
+  }
+
+  res.json({
+    success: true,
+    phone: normalizedPhone,
+    expiresInSeconds: 300,
+    simulated: Boolean(sendResult.simulated),
+    ...(sendResult.simulated ? { demoCode: otpCode } : {}),
+  });
+});
+
+// Mobile OTP Step 2: Verify code -> login existing user OR create new user & auto-assign default groups
+apiRouter.post('/auth/mobile/verify-otp', (req: Request, res: Response) => {
+  const loginMode = getAuthLoginMode();
+  if (loginMode === 'USERNAME_ONLY') {
+    return res.status(403).json({
+      error: 'ورود و ثبت‌نام با شماره موبایل در تنظیمات سامانه غیرفعال شده است.',
+    });
+  }
+
+  const normalizedPhone = normalizeIranMobile(req.body?.phone);
+  const rawCode = toEnglishDigits(String(req.body?.code || '')).trim();
+  const providedName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+
+  if (!normalizedPhone || !/^\d{6}$/.test(rawCode)) {
+    return res.status(400).json({
+      error: 'شماره موبایل معتبر و کد تایید ۶ رقمی الزامی است.',
+    });
+  }
+
+  const otpRow = db
+    .prepare('SELECT * FROM mobile_otp_codes WHERE phone = ?')
+    .get(normalizedPhone) as
+    | { phone: string; codeHash: string; expiresAt: string; attempts: number }
+    | undefined;
+
+  if (!otpRow) {
+    return res.status(400).json({
+      error: 'کد تاییدی برای این شماره ثبت نشده یا قبلاً استفاده شده است. لطفاً کد جدید دریافت کنید.',
+    });
+  }
+
+  if (new Date(otpRow.expiresAt).getTime() < Date.now()) {
+    db.prepare('DELETE FROM mobile_otp_codes WHERE phone = ?').run(normalizedPhone);
+    return res.status(400).json({
+      error: 'کد تایید منقضی شده است. لطفاً درخواست کد جدید بدهید.',
+    });
+  }
+
+  if (Number(otpRow.attempts || 0) >= 5) {
+    db.prepare('DELETE FROM mobile_otp_codes WHERE phone = ?').run(normalizedPhone);
+    return res.status(429).json({
+      error: 'تعداد تلاش‌های اشتباه بیش از حد مجاز است. لطفاً کد جدید دریافت کنید.',
+    });
+  }
+
+  const candidateHash = hashOtpCode(normalizedPhone, rawCode);
+  const a = Buffer.from(candidateHash, 'utf8');
+  const b = Buffer.from(otpRow.codeHash, 'utf8');
+  const isMatch = a.length === b.length && timingSafeEqual(a, b);
+
+  if (!isMatch) {
+    db.prepare('UPDATE mobile_otp_codes SET attempts = attempts + 1 WHERE phone = ?').run(
+      normalizedPhone
+    );
+    return res.status(401).json({
+      error: 'کد تایید واردشده صحیح نیست.',
+    });
+  }
+
+  // Consume OTP immediately (single-use)
+  db.prepare('DELETE FROM mobile_otp_codes WHERE phone = ?').run(normalizedPhone);
+
+  // Locate existing user by normalized phone
+  const candidateUsers = db
+    .prepare(`
+      SELECT u.id, u.username, u.name, u.role, u.positionId, u.avatar, u.phone,
+             p.title as positionTitle, p.color as positionColor
+      FROM users u
+      LEFT JOIN positions p ON u.positionId = p.id
+      WHERE u.phone IS NOT NULL AND TRIM(u.phone) != ''
+      ORDER BY u.createdAt ASC
+    `)
+    .all() as any[];
+
+  let user = candidateUsers.find((u) => normalizeIranMobile(u.phone) === normalizedPhone);
+  let isNewUser = false;
+
+  if (!user) {
+    isNewUser = true;
+    const newId = `usr-${randomUUID().substring(0, 8)}`;
+    const cleanName = providedName.length >= 2 ? providedName : `کاربر ${normalizedPhone}`;
+    const avatar = generateOfflineAvatarSvg(cleanName, newId);
+    const createdAt = new Date().toISOString();
+    const randomPassword = randomBytes(24).toString('hex');
+
+    let baseUsername = `m_${normalizedPhone}`;
+    if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(baseUsername)) {
+      baseUsername = `m_${normalizedPhone}_${randomUUID().substring(0, 4)}`;
+    }
+
+    const createTx = db.transaction(() => {
+      db.prepare(`
+        INSERT INTO users (id, username, password, name, role, positionId, avatar, phone, createdAt)
+        VALUES (?, ?, ?, ?, 'COUNCIL', NULL, ?, ?, ?)
+      `).run(newId, baseUsername, randomPassword, cleanName, avatar, normalizedPhone, createdAt);
+
+      const insertPerm = db.prepare(
+        'INSERT OR IGNORE INTO user_permissions (userId, permissionCode) VALUES (?, ?)'
+      );
+      insertPerm.run(newId, 'projects');
+      insertPerm.run(newId, 'projects.cartable.view');
+      insertPerm.run(newId, 'forms');
+      insertPerm.run(newId, 'forms.view');
+      insertPerm.run(newId, 'forms.submit');
+
+      assignDefaultGroupsToUser(newId);
+    });
+    createTx();
+
+    user = db
+      .prepare(`
+        SELECT u.id, u.username, u.name, u.role, u.positionId, u.avatar, u.phone,
+               p.title as positionTitle, p.color as positionColor
+        FROM users u
+        LEFT JOIN positions p ON u.positionId = p.id
+        WHERE u.id = ?
+      `)
+      .get(newId) as any;
+  }
+
+  const permissions = getUserPermissionsList(user);
+  const groups = getUserAssignedGroups(user.id);
+  const fullUser = { ...user, permissions, groups };
+  const token = createJwtToken({
+    sub: user.id,
+    username: user.username,
+    role: user.role,
+  });
+  res.json({ token, user: fullUser, isNewUser });
 });
 
 apiRouter.get('/auth/me', (req: Request, res: Response) => {
@@ -652,6 +992,9 @@ apiRouter.post('/users', (req: Request, res: Response) => {
         insertPerm.run(id, 'projects');
         insertPerm.run(id, 'projects.cartable.view');
       }
+
+      // Auto-assign configured default user groups from system settings
+      assignDefaultGroupsToUser(id);
     });
     tx();
 
@@ -664,7 +1007,8 @@ apiRouter.post('/users', (req: Request, res: Response) => {
     `).get(id) as any;
 
     const permissions = newUser ? getUserPermissionsList(newUser) : [];
-    res.json({ success: true, user: newUser ? { ...newUser, permissions } : null });
+    const groups = newUser ? getUserAssignedGroups(newUser.id) : [];
+    res.json({ success: true, user: newUser ? { ...newUser, permissions, groups } : null });
   } catch (err: any) {
     if (err.message && err.message.includes('UNIQUE')) {
       return res.status(400).json({ error: 'این نام کاربری قبلاً در سامانه ثبت شده است.' });
@@ -1888,11 +2232,15 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
       'workflow.edit',
       'workflow.delete',
       'projects.view',
+      'forms.view',
+      'forms.view_all',
     ])
   ) {
     return res.status(403).json({ error: 'شما مجوز مشاهده و رهگیری گردش کارها را ندارید.' });
   }
   const canViewAllProjects = hasPermission(currentUser, ['projects.view', 'project_list.view']);
+  const canViewAllForms = hasPermission(currentUser, ['forms.view_all', 'project_list.view']);
+  const canViewForms = hasPermission(currentUser, 'forms.view');
   const canInspectLiveStatus = hasPermission(currentUser, [
     'workflow.live_status.view',
     'voting.confidential.view_all',
@@ -2088,10 +2436,20 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
       ? (prj.currentTaskTitle || 'نیاز به اصلاح')
       : (prj.currentTaskTitle || currentStep?.config?.taskTitle || currentStep?.title || null);
 
+    const hasParticipatedInRecord = Boolean(
+      prj.createdById === currentUser.id ||
+      allStepApprovals.some((sa) => sa.projectId === prj.id && sa.userId === currentUser.id) ||
+      logs.some((l) => l.fromUserId === currentUser.id)
+    );
+    const recordKind = prj.recordKind === 'FORM' ? 'FORM' : 'PROJECT';
+
     return {
       projectId: prj.id,
       projectTitle: prj.title,
       projectCode: prj.code,
+      recordKind,
+      formId: prj.formId || null,
+      formTitle: prj.formTitle || null,
       workflowTrackingCode: prj.workflowTrackingCode || '',
       productionType: prj.productionType || '',
       budgetEstimated: prj.budgetEstimated || '',
@@ -2115,9 +2473,9 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
       currentPositionIds,
       currentPositions,
       currentPositionTitle: isCreatorRevisionTurn
-        ? `ثبت‌کننده پروژه (${effectiveTaskTitle || 'نیاز به اصلاح'})`
+        ? `ثبت‌کننده (${effectiveTaskTitle || 'نیاز به اصلاح'})`
         : isCreatorStepTurn
-        ? 'ثبت‌کننده اولیه پروژه'
+        ? 'ثبت‌کننده اولیه'
         : currentPositions.length > 0
         ? currentPositions.map((p) => p.title).join('، ')
         : prj.currentPositionTitle || currentStep?.positionTitle || null,
@@ -2125,6 +2483,7 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
       currentAssignees: visibleCurrentAssignees,
       currentStepApprovalProgress,
       isMyWorkflowTurn,
+      _hasParticipated: hasParticipatedInRecord,
       creatorId: prj.createdById || null,
       creatorName: prj.creatorName || 'نامشخص',
       creatorUsername: prj.creatorUsername || '',
@@ -2136,9 +2495,15 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
     };
   });
 
-  if (!canViewAllProjects) {
-    items = items.filter((it) => Boolean(it.isMyWorkflowTurn));
-  }
+  items = items.filter((it) => {
+    if (it.recordKind === 'FORM') {
+      return canViewAllForms || Boolean(it.isMyWorkflowTurn) || (canViewForms && Boolean(it._hasParticipated));
+    }
+    return canViewAllProjects || Boolean(it.isMyWorkflowTurn);
+  });
+
+  // Strip internal helper field
+  items = items.map(({ _hasParticipated, ...rest }) => rest as any);
 
   // Apply optional query filters
   const qSearch = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
@@ -2160,6 +2525,7 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
         it.workflowTrackingCode.toLowerCase().includes(effectiveSearch) ||
         it.projectCode.toLowerCase().includes(effectiveSearch) ||
         it.projectTitle.toLowerCase().includes(effectiveSearch) ||
+        (it.formTitle || '').toLowerCase().includes(effectiveSearch) ||
         it.workflowTitle.toLowerCase().includes(effectiveSearch) ||
         (it.currentPositionTitle || '').toLowerCase().includes(effectiveSearch) ||
         it.currentAssignees.some(
@@ -4751,6 +5117,16 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
     } catch (e) {
       requirements = {};
     }
+    let formFields: any[] = [];
+    if (prj.formFieldsJson) {
+      try {
+        const parsed = JSON.parse(prj.formFieldsJson);
+        if (Array.isArray(parsed)) formFields = parsed;
+      } catch (e) {
+        formFields = [];
+      }
+    }
+    const recordKind = prj.recordKind === 'FORM' ? 'FORM' : 'PROJECT';
 
     const majorityInfo = calculateMajorityForProject(prj.id);
     const creatorUserObj = prj.createdById ? allUsers.find((u) => u.id === prj.createdById) : null;
@@ -4985,6 +5361,10 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
 
       return {
         ...prj,
+        recordKind,
+        formId: prj.formId || null,
+        formTitle: prj.formTitle || null,
+        formFields,
         hasWorkflow,
         projectTypeId: prj.projectTypeId || null,
         projectTypeTitle: prj.projectTypeTitle || prj.productionType || '',
@@ -5015,6 +5395,10 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
       // Standard Council Member (CONFIDENTIALITY ENFORCED)
       return {
         ...prj,
+        recordKind,
+        formId: prj.formId || null,
+        formTitle: prj.formTitle || null,
+        formFields,
         hasWorkflow,
         projectTypeId: prj.projectTypeId || null,
         projectTypeTitle: prj.projectTypeTitle || prj.productionType || '',
@@ -5072,17 +5456,19 @@ apiRouter.get('/projects', (req: Request, res: Response) => {
   const result = enrichProjectsForViewer(projects, currentUser);
 
   if (scope === 'all') {
-    return res.json({ projects: result, scope: 'all' });
+    const includeForms = req.query.includeForms === '1';
+    const filteredProjects = includeForms ? result : result.filter((p) => p.recordKind !== 'FORM');
+    return res.json({ projects: filteredProjects, scope: 'all' });
   }
 
   const canCastVote = hasPermission(currentUser, 'voting.cast');
   const cartableOnly = result.filter((p) => {
     if (p.isMyWorkflowTurn) return true;
-    if (!p.hasWorkflow && (canCastVote || p.hasVoted)) return true;
+    if (!p.hasWorkflow && p.recordKind !== 'FORM' && (canCastVote || p.hasVoted)) return true;
     return false;
   });
   const hasScopedCartableAccess =
-    hasPermission(currentUser, ['projects.view', 'projects.cartable.view', 'workflow.forward', 'voting.cast']) ||
+    hasPermission(currentUser, ['projects.view', 'projects.cartable.view', 'workflow.forward', 'voting.cast', 'forms.view', 'forms.submit']) ||
     cartableOnly.length > 0;
   return res.json({
     projects: cartableOnly,
@@ -5111,16 +5497,18 @@ apiRouter.get('/projects/:id', (req: Request, res: Response) => {
   `).get(id) as any;
 
   if (!projectRow) {
-    return res.status(404).json({ error: 'پروژه یافت نشد.' });
+    return res.status(404).json({ error: 'پرونده مورد نظر یافت نشد.' });
   }
 
   const [enriched] = enrichProjectsForViewer([projectRow], currentUser);
   const hasNotifAccess = Boolean(
     db.prepare('SELECT id FROM user_notifications WHERE userId = ? AND projectId = ? LIMIT 1').get(currentUser.id, id)
   );
+  const isFormRow = projectRow.recordKind === 'FORM';
   const canAccess =
     currentUser.role === 'ADMIN' ||
     hasPermission(currentUser, ['project_list.view', 'projects.view']) ||
+    (isFormRow && hasPermission(currentUser, ['forms.view_all', 'forms.edit'])) ||
     enriched.isMyWorkflowTurn ||
     projectRow.createdById === currentUser.id ||
     hasNotifAccess;
@@ -5380,10 +5768,11 @@ apiRouter.put('/projects/:id', (req: Request, res: Response) => {
   }
 
   const { id } = req.params;
-  const prevProject = db.prepare('SELECT id, title, status, majorityResult, deadline, workflowId, currentStepOrder, currentPositionId, currentTaskTitle, projectTypeId, createdById FROM projects WHERE id = ?').get(id) as any;
+  const prevProject = db.prepare('SELECT id, title, recordKind, status, majorityResult, deadline, workflowId, currentStepOrder, currentPositionId, currentTaskTitle, projectTypeId, createdById FROM projects WHERE id = ?').get(id) as any;
   const isCreatorStepEdit = isUserActiveCreatorStepTurn(prevProject, currentUser.id);
-  if (!hasPermission(currentUser, ['projects.edit', 'project_list.edit']) && !isCreatorStepEdit) {
-    return res.status(403).json({ error: 'شما مجاز به ویرایش پروژه نیستید.' });
+  const isFormEdit = prevProject?.recordKind === 'FORM' && hasPermission(currentUser, 'forms.edit');
+  if (!hasPermission(currentUser, ['projects.edit', 'project_list.edit']) && !isCreatorStepEdit && !isFormEdit) {
+    return res.status(403).json({ error: 'شما مجاز به ویرایش این پرونده نیستید.' });
   }
   const { title, code, description, productionType, projectTypeId, location, deadline, deliveryDate, budgetEstimated, requirements, status, workflowId } = req.body;
 
@@ -5393,7 +5782,7 @@ apiRouter.put('/projects/:id', (req: Request, res: Response) => {
     const hasWorkflowSteps = ((db.prepare('SELECT count(*) as count FROM workflow_steps WHERE workflowId = ?').get(effectiveWfId) as any)?.count || 0) > 0;
     if (hasWorkflowSteps && !hasPermission(currentUser, 'projects.manual_approve')) {
       return res.status(403).json({
-        error: 'امکان تایید نهایی دستی وجود ندارد؛ پروژه باید از طریق مراحل گردش کار تایید شود (نیازمند دسترسی تایید نهایی دستی).',
+        error: 'امکان تایید نهایی دستی وجود ندارد؛ پرونده باید از طریق مراحل گردش کار تایید شود (نیازمند دسترسی تایید نهایی دستی).',
       });
     }
   }
@@ -5409,7 +5798,7 @@ apiRouter.put('/projects/:id', (req: Request, res: Response) => {
     }
   }
 
-  const hasFullProjectEdit = hasPermission(currentUser, ['projects.edit', 'project_list.edit']);
+  const hasFullProjectEdit = hasPermission(currentUser, ['projects.edit', 'project_list.edit']) || isFormEdit;
   const effectiveWorkflowId = hasFullProjectEdit ? workflowId : prevProject?.workflowId;
   const effectiveStatus = hasFullProjectEdit ? status : undefined;
 
@@ -5585,10 +5974,22 @@ apiRouter.post('/projects/:id/manual-approve', (req: Request, res: Response) => 
 
 apiRouter.delete('/projects/:id', (req: Request, res: Response) => {
   const currentUser = getCurrentUser(req);
-  if (!currentUser || !hasPermission(currentUser, ['projects.delete', 'project_list.delete'])) {
-    return res.status(403).json({ error: 'شما مجاز به حذف پروژه نیستید.' });
+  if (!currentUser) {
+    return res.status(401).json({ error: 'احراز هویت نشده است.' });
   }
   const { id } = req.params;
+  const existingRow = db.prepare('SELECT id, recordKind FROM projects WHERE id = ?').get(id) as any;
+  if (!existingRow) {
+    return res.status(404).json({ error: 'پرونده مورد نظر یافت نشد.' });
+  }
+  const allowed =
+    existingRow.recordKind === 'FORM'
+      ? hasPermission(currentUser, ['forms.delete', 'project_list.delete', 'projects.delete'])
+      : hasPermission(currentUser, ['projects.delete', 'project_list.delete']);
+  if (!allowed) {
+    return res.status(403).json({ error: 'شما مجاز به حذف این پرونده نیستید.' });
+  }
+  db.prepare('DELETE FROM user_notifications WHERE projectId = ?').run(id);
   db.prepare('DELETE FROM workflow_step_approvals WHERE projectId = ?').run(id);
   db.prepare('DELETE FROM project_attachments WHERE projectId = ?').run(id);
   db.prepare('DELETE FROM votes WHERE projectId = ?').run(id);
@@ -5801,20 +6202,28 @@ apiRouter.post('/projects/:id/attachments/stream', async (req: Request, res: Res
   }
 
   const { id: projectId } = req.params;
-  const project = db.prepare('SELECT id, title, createdById, status, workflowId, currentStepOrder FROM projects WHERE id = ?').get(projectId) as any;
+  const project = db.prepare('SELECT id, title, recordKind, createdById, status, workflowId, currentStepOrder FROM projects WHERE id = ?').get(projectId) as any;
   if (!project) {
-    return res.status(404).json({ error: 'پروژه مورد نظر یافت نشد.' });
+    return res.status(404).json({ error: 'پرونده مورد نظر یافت نشد.' });
   }
 
   const isCreatorStepTurn = isUserActiveCreatorStepTurn(project, currentUser.id);
   const activeStepTurn = isUserActiveWorkflowStepAssignee(project, currentUser);
+  const isFormUploadAllowed =
+    project.recordKind === 'FORM' &&
+    (hasPermission(currentUser, 'forms.edit') ||
+      (hasPermission(currentUser, 'forms.submit') &&
+        project.createdById === currentUser.id &&
+        project.status !== 'APPROVED' &&
+        project.status !== 'REJECTED'));
   const canUpload =
     hasPermission(currentUser, ['projects.edit', 'project_list.edit']) ||
+    isFormUploadAllowed ||
     isCreatorStepTurn ||
     activeStepTurn.allowUpload ||
     (hasPermission(currentUser, ['projects.create', 'project_list.create']) && project.createdById === currentUser.id);
   if (!canUpload) {
-    return res.status(403).json({ error: 'عدم دسترسی: شما مجاز به پیوست فایل برای این پروژه نیستید.' });
+    return res.status(403).json({ error: 'عدم دسترسی: شما مجاز به پیوست فایل برای این پرونده نیستید.' });
   }
 
   const rawFileName = (req.query.fileName as string) || (req.headers['x-file-name'] as string) || 'attachment.dat';
@@ -5930,20 +6339,28 @@ apiRouter.post('/projects/:id/attachments', (req: Request, res: Response) => {
   }
 
   const { id: projectId } = req.params;
-  const project = db.prepare('SELECT id, title, createdById, status, workflowId, currentStepOrder FROM projects WHERE id = ?').get(projectId) as any;
+  const project = db.prepare('SELECT id, title, recordKind, createdById, status, workflowId, currentStepOrder FROM projects WHERE id = ?').get(projectId) as any;
   if (!project) {
-    return res.status(404).json({ error: 'پروژه مورد نظر یافت نشد.' });
+    return res.status(404).json({ error: 'پرونده مورد نظر یافت نشد.' });
   }
 
   const isCreatorStepTurn = isUserActiveCreatorStepTurn(project, currentUser.id);
   const activeStepTurn = isUserActiveWorkflowStepAssignee(project, currentUser);
+  const isFormUploadAllowed =
+    project.recordKind === 'FORM' &&
+    (hasPermission(currentUser, 'forms.edit') ||
+      (hasPermission(currentUser, 'forms.submit') &&
+        project.createdById === currentUser.id &&
+        project.status !== 'APPROVED' &&
+        project.status !== 'REJECTED'));
   const canUpload =
     hasPermission(currentUser, ['projects.edit', 'project_list.edit']) ||
+    isFormUploadAllowed ||
     isCreatorStepTurn ||
     activeStepTurn.allowUpload ||
     (hasPermission(currentUser, ['projects.create', 'project_list.create']) && project.createdById === currentUser.id);
   if (!canUpload) {
-    return res.status(403).json({ error: 'عدم دسترسی: شما مجاز به پیوست فایل برای این پروژه نیستید.' });
+    return res.status(403).json({ error: 'عدم دسترسی: شما مجاز به پیوست فایل برای این پرونده نیستید.' });
   }
 
   const { fileName, fileSize, fileType, data } = req.body;
@@ -6024,7 +6441,7 @@ apiRouter.post('/projects/:id/attachments', (req: Request, res: Response) => {
 apiRouter.delete('/projects/:id/attachments/:attachmentId', (req: Request, res: Response) => {
   const currentUser = getCurrentUser(req);
   const { id: projectId, attachmentId } = req.params;
-  const project = db.prepare('SELECT id, title, createdById, status, workflowId, currentStepOrder FROM projects WHERE id = ?').get(projectId) as any;
+  const project = db.prepare('SELECT id, title, recordKind, createdById, status, workflowId, currentStepOrder FROM projects WHERE id = ?').get(projectId) as any;
   const existing = db.prepare('SELECT * FROM project_attachments WHERE id = ? AND projectId = ?').get(attachmentId, projectId) as any;
 
   if (!existing) {
@@ -6038,13 +6455,23 @@ apiRouter.delete('/projects/:id/attachments/:attachmentId', (req: Request, res: 
   const canDeleteOwnInStep = Boolean(
     currentUser && activeStepTurn.allowUpload && existing.uploadedBy === currentUser.id
   );
+  const isFormDeleteAllowed = Boolean(
+    currentUser &&
+      project?.recordKind === 'FORM' &&
+      (hasPermission(currentUser, 'forms.edit') ||
+        (hasPermission(currentUser, 'forms.submit') &&
+          project.createdById === currentUser.id &&
+          project.status !== 'APPROVED' &&
+          project.status !== 'REJECTED'))
+  );
   if (
     !currentUser ||
     (!hasPermission(currentUser, ['projects.edit', 'project_list.edit']) &&
+      !isFormDeleteAllowed &&
       !isCreatorStepTurn &&
       !canDeleteOwnInStep)
   ) {
-    return res.status(403).json({ error: 'عدم دسترسی: شما مجاز به حذف فایل‌های پروژه نیستید.' });
+    return res.status(403).json({ error: 'عدم دسترسی: شما مجاز به حذف فایل‌های این پرونده نیستید.' });
   }
 
   try {
@@ -6417,6 +6844,31 @@ apiRouter.put('/settings', (req: Request, res: Response) => {
 
   const tx = db.transaction(() => {
     for (const [key, val] of Object.entries(settings)) {
+      if (key === 'auth_login_mode') {
+        const cleanMode =
+          val === 'USERNAME_ONLY' || val === 'MOBILE_ONLY' || val === 'BOTH'
+            ? val
+            : 'BOTH';
+        updateStmt.run(key, cleanMode, now);
+        continue;
+      }
+      if (key === 'default_user_group_ids') {
+        let parsed: any = [];
+        if (Array.isArray(val)) {
+          parsed = val;
+        } else if (typeof val === 'string') {
+          try {
+            parsed = JSON.parse(val);
+          } catch {
+            parsed = [];
+          }
+        }
+        const cleanIds = Array.isArray(parsed)
+          ? Array.from(new Set(parsed.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim())))
+          : [];
+        updateStmt.run(key, JSON.stringify(cleanIds), now);
+        continue;
+      }
       updateStmt.run(key, String(val), now);
     }
   });
@@ -6438,23 +6890,31 @@ apiRouter.put('/settings', (req: Request, res: Response) => {
 apiRouter.get('/system/public-settings', (req: Request, res: Response) => {
   const list = db.prepare(`
     SELECT key, value FROM system_settings 
-    WHERE key IN ('login_title', 'login_subtitle', 'login_logo_url', 'max_file_size_mb')
+    WHERE key IN ('login_title', 'login_subtitle', 'login_logo_url', 'max_file_size_mb', 'auth_login_mode')
   `).all() as any[];
   const settings: Record<string, string> = {
     login_title: 'شورای تولید و ارزیابی',
     login_subtitle: 'سامانه جامع کارتابل مصوبات و مدیریت طرح‌ها',
     login_logo_url: '',
     max_file_size_mb: '1024',
+    auth_login_mode: 'BOTH',
   };
   for (const item of list) {
     settings[item.key] = item.value;
   }
+  const authMode =
+    settings.auth_login_mode === 'USERNAME_ONLY' || settings.auth_login_mode === 'MOBILE_ONLY'
+      ? settings.auth_login_mode
+      : 'BOTH';
+  settings.auth_login_mode = authMode;
+
   res.json({
     settings,
     ...settings,
     login_title: settings.login_title,
     login_subtitle: settings.login_subtitle,
     login_logo_url: settings.login_logo_url || null,
+    auth_login_mode: authMode,
   });
 });
 
@@ -6613,11 +7073,12 @@ apiRouter.post('/sms/rules', (req: Request, res: Response) => {
   const finalTitle = (title || description || '').trim() || 'شرط ارسال پیامک';
   const finalEvent = eventType || event;
   const finalTarget = targetType || target || 'ALL_COUNCIL';
-  const finalTemplate = (messageTemplate || template || '').trim();
+  const rawTemplate = (messageTemplate || template || '').trim();
 
-  if (!finalTemplate) {
+  if (!rawTemplate) {
     return res.status(400).json({ error: 'متن قالب پیامک الزامی است.' });
   }
+  const finalTemplate = appendSmsCancelFooter(rawTemplate);
   if (!finalEvent) {
     return res.status(400).json({ error: 'انتخاب نوع رویداد فعال‌ساز الزامی است.' });
   }
@@ -6687,7 +7148,8 @@ apiRouter.put('/sms/rules/:id', (req: Request, res: Response) => {
   const finalTitle = title !== undefined ? title.trim() : (description ? description.trim() : null);
   const finalEvent = eventType || event || null;
   const finalTarget = targetType || target || null;
-  const finalTemplate = messageTemplate !== undefined ? messageTemplate.trim() : (template !== undefined ? template.trim() : null);
+  const rawTemplate = messageTemplate !== undefined ? messageTemplate.trim() : (template !== undefined ? template.trim() : null);
+  const finalTemplate = rawTemplate !== null && rawTemplate !== '' ? appendSmsCancelFooter(rawTemplate) : rawTemplate;
 
   let cleanPhones: string | null = null;
   if (targetCustomNumbers !== undefined) {
@@ -6774,7 +7236,9 @@ apiRouter.post('/sms/send-test', async (req: Request, res: Response) => {
   }
 
   const cleanPhone = phone.trim();
-  const testMsg = message?.trim() || `پیامک تستی از سامانه کارتابل و مصوبات شورا.\nزمان: ${new Date().toLocaleTimeString('fa-IR')}`;
+  const testMsg = appendSmsCancelFooter(
+    message?.trim() || `پیامک تستی از سامانه کارتابل و مصوبات شورا.\nزمان: ${new Date().toLocaleTimeString('fa-IR')}`
+  );
 
   const settingRows = db.prepare("SELECT key, value FROM system_settings WHERE key LIKE 'sms_%'").all() as any[];
   const settings: Record<string, string> = {};
@@ -6833,7 +7297,7 @@ apiRouter.post('/sms/test-direct', async (req: Request, res: Response) => {
   const cleanPhone = phone.trim();
   const cleanKey = (apiKey || '').trim();
   const cleanSender = (senderNumber || '').trim();
-  const testMessage = (message || '').trim() || 'تست ارسال پیامک از سامانه شورای ارزیابی';
+  const testMessage = appendSmsCancelFooter((message || '').trim() || 'تست ارسال پیامک از سامانه شورای ارزیابی');
 
   let serverOutboundIp = 'نامشخص';
   try {
@@ -7090,5 +7554,803 @@ apiRouter.post('/notifications/mark-push-delivered', (req: Request, res: Respons
   }
   res.json({ success: true });
 });
+
+// --------------------------------------------------------------------------
+// 12. CUSTOM FORM BUILDER & FORM SUBMISSIONS (فرم‌ساز و فرم‌های ثبت‌شده با گردش کار)
+// --------------------------------------------------------------------------
+
+const ALLOWED_FORM_FIELD_TYPES = new Set([
+  'text',
+  'textarea',
+  'number',
+  'currency',
+  'date',
+  'file',
+  'checkbox',
+  'select',
+  'multiselect',
+  'entity',
+  'entity_select',
+  'entity_multiselect',
+]);
+
+function normalizeFormFieldsInput(rawFields: any): Array<Record<string, any>> {
+  if (!Array.isArray(rawFields)) return [];
+  const normalized: Array<Record<string, any>> = [];
+  rawFields.forEach((f, idx) => {
+    if (!f || typeof f !== 'object') return;
+    const label = String(f.label || '').trim();
+    if (!label) return;
+    const rawType = String(f.type || 'text').trim();
+    const type = ALLOWED_FORM_FIELD_TYPES.has(rawType) ? rawType : 'text';
+    const id = String(f.id || '').trim() || `fld-${randomUUID().substring(0, 8)}`;
+    const options = Array.isArray(f.options)
+      ? f.options.map((o: any) => String(o || '').trim()).filter(Boolean)
+      : [];
+    const entityDisplayFieldIds = Array.isArray(f.entityDisplayFieldIds)
+      ? f.entityDisplayFieldIds.map((x: any) => String(x || '').trim()).filter(Boolean)
+      : undefined;
+    normalized.push({
+      id,
+      label,
+      type,
+      unit: typeof f.unit === 'string' ? f.unit.trim() : '',
+      required: Boolean(f.required),
+      placeholder: typeof f.placeholder === 'string' ? f.placeholder.trim() : '',
+      options,
+      entityId: typeof f.entityId === 'string' && f.entityId.trim() ? f.entityId.trim() : undefined,
+      entityDisplayFieldIds,
+      order: typeof f.order === 'number' && Number.isFinite(f.order) ? f.order : idx + 1,
+    });
+  });
+  return normalized.sort((a, b) => a.order - b.order);
+}
+
+function formatCustomFormRow(row: any) {
+  let fields: any[] = [];
+  try {
+    const parsed = JSON.parse(row.fieldsJson || '[]');
+    if (Array.isArray(parsed)) fields = parsed;
+  } catch (e) {
+    fields = [];
+  }
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description || '',
+    codePrefix: row.codePrefix || 'FRM',
+    titleLabel: row.titleLabel || 'عنوان فرم',
+    defaultWorkflowId: row.defaultWorkflowId || null,
+    defaultWorkflowTitle: row.defaultWorkflowTitle || '',
+    allowWorkflowSelect: Boolean(row.allowWorkflowSelect),
+    showLocation: Boolean(row.showLocation),
+    showDeadline: Boolean(row.showDeadline),
+    showBudget: Boolean(row.showBudget),
+    showAttachments: row.showAttachments === undefined || row.showAttachments === null ? true : Boolean(row.showAttachments),
+    isActive: row.isActive === undefined || row.isActive === null ? true : Boolean(row.isActive),
+    fields,
+    createdById: row.createdById || null,
+    creatorName: row.creatorName || '',
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function validateFormSubmissionRequirements(
+  formFields: Array<Record<string, any>>,
+  requirements: Record<string, any>
+): string | null {
+  for (const field of formFields) {
+    if (!field?.required) continue;
+    const entry = requirements?.[field.id];
+    const val = entry && typeof entry === 'object' && 'value' in entry ? entry.value : entry;
+    switch (field.type) {
+      case 'checkbox':
+        if (val !== true) {
+          return `تکمیل / تیک زدن فیلد الزامی «${field.label}» ضروری است.`;
+        }
+        break;
+      case 'number':
+      case 'currency': {
+        if (val === undefined || val === null || String(val).trim() === '' || Number.isNaN(Number(val))) {
+          return `وارد کردن مقدار عددی معتبر برای فیلد الزامی «${field.label}» ضروری است.`;
+        }
+        break;
+      }
+      case 'multiselect':
+        if (!Array.isArray(val) || val.length === 0) {
+          return `انتخاب حداقل یک گزینه برای فیلد الزامی «${field.label}» ضروری است.`;
+        }
+        break;
+      case 'file':
+        if (!val || typeof val !== 'object' || (!val.fileId && !val.id && !val.fileName)) {
+          return `بارگذاری فایل برای فیلد الزامی «${field.label}» ضروری است.`;
+        }
+        break;
+      case 'entity':
+      case 'entity_select':
+        if (!val || (typeof val === 'object' && !val.recordId && !val.displayLabel) || (typeof val === 'string' && !val.trim())) {
+          return `انتخاب رکورد موجودیت برای فیلد الزامی «${field.label}» ضروری است.`;
+        }
+        break;
+      case 'entity_multiselect':
+        if (!val || !Array.isArray(val.recordIds) || val.recordIds.length === 0) {
+          return `انتخاب حداقل یک رکورد موجودیت برای فیلد الزامی «${field.label}» ضروری است.`;
+        }
+        break;
+      default:
+        if (val === undefined || val === null || String(val).trim() === '') {
+          return `تکمیل فیلد الزامی «${field.label}» ضروری است.`;
+        }
+        break;
+    }
+  }
+  return null;
+}
+
+// List custom form definitions
+apiRouter.get('/forms', (req: Request, res: Response) => {
+  const currentUser = getCurrentUser(req);
+  if (
+    !currentUser ||
+    !hasPermission(currentUser, ['forms.view', 'forms.submit', 'forms.manage', 'forms.view_all', 'forms.edit', 'forms.delete'])
+  ) {
+    return res.status(403).json({ error: 'شما مجوز مشاهده فرم‌ها را ندارید.' });
+  }
+
+  const includeInactive = req.query.includeInactive === '1' && hasPermission(currentUser, 'forms.manage');
+  const rows = db
+    .prepare(
+      `SELECT f.*, w.title as defaultWorkflowTitle, u.name as creatorName
+       FROM custom_forms f
+       LEFT JOIN workflows w ON f.defaultWorkflowId = w.id
+       LEFT JOIN users u ON f.createdById = u.id
+       ${includeInactive ? '' : 'WHERE f.isActive = 1'}
+       ORDER BY f.createdAt DESC`
+    )
+    .all() as any[];
+
+  res.json({ forms: rows.map(formatCustomFormRow) });
+});
+
+// Create a custom form definition
+apiRouter.post('/forms', (req: Request, res: Response) => {
+  const currentUser = getCurrentUser(req);
+  if (!currentUser || !hasPermission(currentUser, 'forms.manage')) {
+    return res.status(403).json({ error: 'شما مجوز طراحی و مدیریت فرم‌ساز را ندارید.' });
+  }
+
+  const {
+    title,
+    description,
+    codePrefix,
+    titleLabel,
+    defaultWorkflowId,
+    allowWorkflowSelect,
+    showLocation,
+    showDeadline,
+    showBudget,
+    showAttachments,
+    isActive,
+    fields,
+  } = req.body || {};
+
+  const cleanTitle = typeof title === 'string' ? title.trim() : '';
+  if (!cleanTitle) {
+    return res.status(400).json({ error: 'نام یا عنوان فرم الزامی است.' });
+  }
+
+  let resolvedWorkflowId: string | null =
+    typeof defaultWorkflowId === 'string' && defaultWorkflowId.trim() ? defaultWorkflowId.trim() : null;
+  if (resolvedWorkflowId) {
+    const wfExists = db.prepare('SELECT id FROM workflows WHERE id = ?').get(resolvedWorkflowId);
+    if (!wfExists) {
+      return res.status(400).json({ error: 'گردش کار پیش‌فرض انتخاب‌شده یافت نشد.' });
+    }
+  }
+
+  const normalizedFields = normalizeFormFieldsInput(fields);
+  const cleanCodePrefix =
+    typeof codePrefix === 'string' && codePrefix.trim()
+      ? codePrefix.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12) || 'FRM'
+      : 'FRM';
+  const cleanTitleLabel =
+    typeof titleLabel === 'string' && titleLabel.trim() ? titleLabel.trim() : 'عنوان فرم';
+
+  const id = `frm-${randomUUID().substring(0, 8)}`;
+  const now = new Date().toISOString();
+
+  db.prepare(`
+    INSERT INTO custom_forms (
+      id, title, description, codePrefix, titleLabel, defaultWorkflowId, allowWorkflowSelect,
+      showLocation, showDeadline, showBudget, showAttachments, isActive, fieldsJson, createdById, createdAt, updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    cleanTitle,
+    typeof description === 'string' ? description.trim() : '',
+    cleanCodePrefix,
+    cleanTitleLabel,
+    resolvedWorkflowId,
+    allowWorkflowSelect ? 1 : 0,
+    showLocation ? 1 : 0,
+    showDeadline ? 1 : 0,
+    showBudget ? 1 : 0,
+    showAttachments === false ? 0 : 1,
+    isActive === false ? 0 : 1,
+    JSON.stringify(normalizedFields),
+    currentUser.id,
+    now,
+    now
+  );
+
+  const created = db
+    .prepare(
+      `SELECT f.*, w.title as defaultWorkflowTitle, u.name as creatorName
+       FROM custom_forms f
+       LEFT JOIN workflows w ON f.defaultWorkflowId = w.id
+       LEFT JOIN users u ON f.createdById = u.id
+       WHERE f.id = ?`
+    )
+    .get(id);
+
+  res.json({ success: true, form: formatCustomFormRow(created) });
+});
+
+// Update a custom form definition
+apiRouter.put('/forms/:id', (req: Request, res: Response) => {
+  const currentUser = getCurrentUser(req);
+  if (!currentUser || !hasPermission(currentUser, 'forms.manage')) {
+    return res.status(403).json({ error: 'شما مجوز ویرایش ساختار فرم‌ساز را ندارید.' });
+  }
+
+  const { id } = req.params;
+  const existing = db.prepare('SELECT * FROM custom_forms WHERE id = ?').get(id) as any;
+  if (!existing) {
+    return res.status(404).json({ error: 'فرم مورد نظر یافت نشد.' });
+  }
+
+  const {
+    title,
+    description,
+    codePrefix,
+    titleLabel,
+    defaultWorkflowId,
+    allowWorkflowSelect,
+    showLocation,
+    showDeadline,
+    showBudget,
+    showAttachments,
+    isActive,
+    fields,
+  } = req.body || {};
+
+  const cleanTitle = title !== undefined ? String(title || '').trim() : existing.title;
+  if (!cleanTitle) {
+    return res.status(400).json({ error: 'نام یا عنوان فرم الزامی است.' });
+  }
+
+  let resolvedWorkflowId: string | null =
+    defaultWorkflowId !== undefined
+      ? (typeof defaultWorkflowId === 'string' && defaultWorkflowId.trim() ? defaultWorkflowId.trim() : null)
+      : existing.defaultWorkflowId;
+  if (resolvedWorkflowId) {
+    const wfExists = db.prepare('SELECT id FROM workflows WHERE id = ?').get(resolvedWorkflowId);
+    if (!wfExists) {
+      return res.status(400).json({ error: 'گردش کار پیش‌فرض انتخاب‌شده یافت نشد.' });
+    }
+  }
+
+  const normalizedFields =
+    fields !== undefined ? normalizeFormFieldsInput(fields) : JSON.parse(existing.fieldsJson || '[]');
+
+  const cleanCodePrefix =
+    codePrefix !== undefined
+      ? String(codePrefix || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12) || 'FRM'
+      : existing.codePrefix;
+
+  const cleanTitleLabel =
+    titleLabel !== undefined ? String(titleLabel || '').trim() || 'عنوان فرم' : existing.titleLabel;
+
+  const now = new Date().toISOString();
+  db.prepare(`
+    UPDATE custom_forms
+    SET title = ?,
+        description = ?,
+        codePrefix = ?,
+        titleLabel = ?,
+        defaultWorkflowId = ?,
+        allowWorkflowSelect = ?,
+        showLocation = ?,
+        showDeadline = ?,
+        showBudget = ?,
+        showAttachments = ?,
+        isActive = ?,
+        fieldsJson = ?,
+        updatedAt = ?
+    WHERE id = ?
+  `).run(
+    cleanTitle,
+    description !== undefined ? String(description || '').trim() : existing.description,
+    cleanCodePrefix,
+    cleanTitleLabel,
+    resolvedWorkflowId,
+    allowWorkflowSelect !== undefined ? (allowWorkflowSelect ? 1 : 0) : existing.allowWorkflowSelect,
+    showLocation !== undefined ? (showLocation ? 1 : 0) : existing.showLocation,
+    showDeadline !== undefined ? (showDeadline ? 1 : 0) : existing.showDeadline,
+    showBudget !== undefined ? (showBudget ? 1 : 0) : existing.showBudget,
+    showAttachments !== undefined ? (showAttachments ? 1 : 0) : existing.showAttachments,
+    isActive !== undefined ? (isActive ? 1 : 0) : existing.isActive,
+    JSON.stringify(normalizedFields),
+    now,
+    id
+  );
+
+  const updated = db
+    .prepare(
+      `SELECT f.*, w.title as defaultWorkflowTitle, u.name as creatorName
+       FROM custom_forms f
+       LEFT JOIN workflows w ON f.defaultWorkflowId = w.id
+       LEFT JOIN users u ON f.createdById = u.id
+       WHERE f.id = ?`
+    )
+    .get(id);
+
+  res.json({ success: true, form: formatCustomFormRow(updated) });
+});
+
+// Delete a custom form template (keeps existing submissions intact via ON DELETE SET NULL + snapshot)
+apiRouter.delete('/forms/:id', (req: Request, res: Response) => {
+  const currentUser = getCurrentUser(req);
+  if (!currentUser || !hasPermission(currentUser, 'forms.manage')) {
+    return res.status(403).json({ error: 'شما مجوز حذف فرم از فرم‌ساز را ندارید.' });
+  }
+
+  const { id } = req.params;
+  const existing = db.prepare('SELECT id FROM custom_forms WHERE id = ?').get(id);
+  if (!existing) {
+    return res.status(404).json({ error: 'فرم مورد نظر یافت نشد.' });
+  }
+
+  db.prepare('DELETE FROM custom_forms WHERE id = ?').run(id);
+  res.json({ success: true });
+});
+
+// List submitted forms (respecting view permissions & workflow participation)
+apiRouter.get('/form-submissions', (req: Request, res: Response) => {
+  const currentUser = getCurrentUser(req);
+  if (
+    !currentUser ||
+    !hasPermission(currentUser, ['forms.view', 'forms.submit', 'forms.manage', 'forms.view_all', 'forms.edit', 'forms.delete'])
+  ) {
+    return res.status(403).json({ error: 'شما مجوز مشاهده فرم‌های ثبت‌شده را ندارید.' });
+  }
+
+  const filterFormId = typeof req.query.formId === 'string' ? req.query.formId.trim() : '';
+  const sql = `
+    SELECT p.*, u.name as creatorName, w.title as workflowTitle,
+           pos.title as currentPositionTitle, pos.color as currentPositionColor,
+           COALESCE(p.formTitle, p.productionType) as projectTypeTitle
+    FROM projects p
+    LEFT JOIN users u ON p.createdById = u.id
+    LEFT JOIN workflows w ON p.workflowId = w.id
+    LEFT JOIN positions pos ON p.currentPositionId = pos.id
+    WHERE COALESCE(p.recordKind, 'PROJECT') = 'FORM'
+    ${filterFormId ? 'AND p.formId = ?' : ''}
+    ORDER BY p.createdAt DESC
+  `;
+  const rows = (filterFormId ? db.prepare(sql).all(filterFormId) : db.prepare(sql).all()) as any[];
+  const enriched = enrichProjectsForViewer(rows, currentUser);
+
+  const canViewAllForms = hasPermission(currentUser, ['forms.view_all', 'project_list.view']);
+  if (canViewAllForms) {
+    return res.json({ submissions: enriched });
+  }
+
+  const approvalIds = new Set(
+    (
+      db
+        .prepare('SELECT DISTINCT projectId FROM workflow_step_approvals WHERE userId = ?')
+        .all(currentUser.id) as Array<{ projectId: string }>
+    ).map((r) => r.projectId)
+  );
+  const logIds = new Set(
+    (
+      db
+        .prepare('SELECT DISTINCT projectId FROM workflow_logs WHERE fromUserId = ?')
+        .all(currentUser.id) as Array<{ projectId: string }>
+    ).map((r) => r.projectId)
+  );
+
+  const scoped = enriched.filter(
+    (item: any) =>
+      item.createdById === currentUser.id ||
+      item.isMyWorkflowTurn ||
+      approvalIds.has(item.id) ||
+      logIds.has(item.id)
+  );
+  return res.json({ submissions: scoped });
+});
+
+// Submit a new custom form instance and enter workflow
+apiRouter.post('/form-submissions', (req: Request, res: Response) => {
+  const currentUser = getCurrentUser(req);
+  if (!currentUser || !hasPermission(currentUser, 'forms.submit')) {
+    return res.status(403).json({ error: 'شما مجوز ثبت فرم جدید را ندارید.' });
+  }
+
+  const {
+    formId,
+    title,
+    code,
+    description,
+    location,
+    deadline,
+    deliveryDate,
+    budgetEstimated,
+    requirements,
+    workflowId,
+    status: requestedStatus,
+  } = req.body || {};
+
+  if (!formId || typeof formId !== 'string') {
+    return res.status(400).json({ error: 'انتخاب فرم مبنا الزامی است.' });
+  }
+
+  const formRow = db.prepare('SELECT * FROM custom_forms WHERE id = ?').get(formId) as any;
+  if (!formRow) {
+    return res.status(404).json({ error: 'فرم انتخاب‌شده یافت نشد.' });
+  }
+  if (!formRow.isActive && !hasPermission(currentUser, 'forms.manage')) {
+    return res.status(400).json({ error: 'این فرم در حال حاضر غیرفعال است و امکان ثبت جدید ندارد.' });
+  }
+
+  const cleanTitle = typeof title === 'string' ? title.trim() : '';
+  if (!cleanTitle) {
+    return res.status(400).json({ error: `${formRow.titleLabel || 'عنوان فرم'} الزامی است.` });
+  }
+
+  const formFields = (() => {
+    try {
+      const parsed = JSON.parse(formRow.fieldsJson || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  })();
+
+  const reqObj = requirements && typeof requirements === 'object' ? requirements : {};
+  const validationErr = validateFormSubmissionRequirements(formFields, reqObj);
+  if (validationErr) {
+    return res.status(400).json({ error: validationErr });
+  }
+
+  let targetWorkflowId = '';
+  if (formRow.allowWorkflowSelect && typeof workflowId === 'string' && workflowId.trim()) {
+    const wfRow = db.prepare('SELECT id FROM workflows WHERE id = ?').get(workflowId.trim()) as any;
+    if (wfRow?.id) targetWorkflowId = String(wfRow.id);
+  }
+  if (!targetWorkflowId && formRow.defaultWorkflowId) {
+    const wfRow = db.prepare('SELECT id FROM workflows WHERE id = ?').get(formRow.defaultWorkflowId) as any;
+    if (wfRow?.id) targetWorkflowId = String(wfRow.id);
+  }
+  if (!targetWorkflowId) {
+    const defaultWf = db.prepare('SELECT id FROM workflows WHERE isDefault = 1 LIMIT 1').get() as any;
+    targetWorkflowId = defaultWf?.id ? String(defaultWf.id) : 'wf-standard';
+  }
+
+  const wfStepsCount =
+    (db.prepare('SELECT count(*) as count FROM workflow_steps WHERE workflowId = ?').get(targetWorkflowId) as any)?.count || 0;
+  if (requestedStatus === 'APPROVED' && wfStepsCount > 0 && !hasPermission(currentUser, 'projects.manual_approve')) {
+    return res.status(403).json({
+      error: 'امکان تایید نهایی دستی بدون طی گردش کار وجود ندارد.',
+    });
+  }
+
+  const id = `prj-${randomUUID().substring(0, 8)}`;
+  const prefix = (formRow.codePrefix || 'FRM').toUpperCase();
+  const submissionCode =
+    typeof code === 'string' && code.trim()
+      ? code.trim()
+      : `${prefix}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const workflowTrackingCode = generateUniqueWorkflowTrackingCode();
+  const now = new Date().toISOString();
+
+  const initialStatus = requestedStatus === 'APPROVED' ? 'APPROVED' : 'IN_REVIEW';
+  const initialMajorityResult = initialStatus === 'APPROVED' ? 'APPROVED' : 'PENDING';
+
+  const firstStep = db
+    .prepare(
+      'SELECT title, positionId, positionIdsJson, configJson FROM workflow_steps WHERE workflowId = ? ORDER BY stepOrder ASC LIMIT 1'
+    )
+    .get(targetWorkflowId) as any;
+  const firstStepCfg = parseStepConfig(firstStep?.configJson);
+  const firstStepPosIds = parseStepPositionIds(firstStep);
+  const initialPositionId =
+    initialStatus === 'APPROVED' || firstStepCfg.assigneeMode === 'CREATOR'
+      ? null
+      : (firstStepPosIds[0] || firstStep?.positionId || null);
+  const initialTaskTitle =
+    initialStatus === 'APPROVED' ? null : (firstStepCfg.taskTitle || firstStep?.title || null);
+
+  try {
+    db.prepare(`
+      INSERT INTO projects (
+        id, title, code, description, productionType, projectTypeId, location, deadline, deliveryDate, budgetEstimated,
+        status, majorityResult, requirementsJson, createdById, workflowId, currentStepOrder, currentPositionId, currentTaskTitle,
+        workflowTrackingCode, recordKind, formId, formTitle, formFieldsJson, createdAt, updatedAt
+      )
+      VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'FORM', ?, ?, ?, ?, ?)
+    `).run(
+      id,
+      cleanTitle,
+      submissionCode,
+      typeof description === 'string' ? description : '',
+      formRow.title,
+      typeof location === 'string' ? location : '',
+      typeof deadline === 'string' ? deadline : '',
+      typeof deliveryDate === 'string' ? deliveryDate : '',
+      typeof budgetEstimated === 'string' ? budgetEstimated : '',
+      initialStatus,
+      initialMajorityResult,
+      JSON.stringify(reqObj),
+      currentUser.id,
+      targetWorkflowId,
+      initialPositionId,
+      initialTaskTitle,
+      workflowTrackingCode,
+      formRow.id,
+      formRow.title,
+      JSON.stringify(formFields),
+      now,
+      now
+    );
+
+    recordProjectHistory({
+      projectId: id,
+      stepOrder: 1,
+      fromUserId: currentUser.id,
+      toPositionId: initialPositionId,
+      action: 'PROJECT_CREATED',
+      comment: `ثبت فرم «${formRow.title}» با عنوان «${cleanTitle}» و ورود به گردش کار (کد رهگیری: ${workflowTrackingCode})`,
+      createdAt: now,
+    });
+
+    db.prepare(`
+      INSERT INTO messages (id, senderId, receiverId, isGroup, content, projectId, createdAt)
+      VALUES (?, ?, NULL, 1, ?, ?, ?)
+    `).run(
+      `msg-${randomUUID().substring(0, 8)}`,
+      currentUser.id,
+      `فرم جدید «${formRow.title}» با عنوان «${cleanTitle}» (کد ${submissionCode} / رهگیری ${workflowTrackingCode}) توسط ${currentUser.name} ثبت و به گردش کار ارسال شد.`,
+      id,
+      now
+    );
+
+    triggerSmsForEvent({
+      eventType: 'PROJECT_CREATED',
+      project: {
+        id,
+        title: `${formRow.title}: ${cleanTitle}`,
+        code: submissionCode,
+        author: currentUser.name,
+        creatorId: currentUser.id,
+        budget: budgetEstimated,
+        budgetEstimated,
+        deadline,
+        location,
+      },
+      actor: currentUser,
+    }).catch(console.error);
+
+    dispatchWorkflowNotifications({
+      workflowId: targetWorkflowId,
+      projectId: id,
+      triggerEvent: 'ON_WORKFLOW_START',
+      stepOrder: 1,
+      stepTitle: firstStep?.title,
+      taskTitle: initialTaskTitle,
+      actorUser: currentUser,
+    }).catch(console.error);
+
+    if (initialStatus === 'APPROVED') {
+      dispatchWorkflowNotifications({
+        workflowId: targetWorkflowId,
+        projectId: id,
+        triggerEvent: 'ON_WORKFLOW_END',
+        stepOrder: 1,
+        endOutcome: 'APPROVED',
+        actorUser: currentUser,
+      }).catch(console.error);
+    } else if (wfStepsCount > 0) {
+      dispatchWorkflowNotifications({
+        workflowId: targetWorkflowId,
+        projectId: id,
+        triggerEvent: 'ON_STEP_ENTER',
+        stepOrder: 1,
+        stepTitle: firstStep?.title,
+        taskTitle: initialTaskTitle,
+        actorUser: currentUser,
+      }).catch(console.error);
+    }
+
+    res.json({ success: true, submissionId: id, projectId: id, workflowId: targetWorkflowId, workflowTrackingCode });
+  } catch (err: any) {
+    if (err.message && err.message.includes('UNIQUE')) {
+      return res.status(400).json({ error: 'کد پرونده تکراری است.' });
+    }
+    res.status(500).json({ error: 'خطا در ثبت فرم.' });
+  }
+});
+
+// Update an existing submitted custom form
+apiRouter.put('/form-submissions/:id', (req: Request, res: Response) => {
+  const currentUser = getCurrentUser(req);
+  if (!currentUser) {
+    return res.status(401).json({ error: 'احراز هویت نشده است.' });
+  }
+
+  const { id } = req.params;
+  const existing = db
+    .prepare("SELECT * FROM projects WHERE id = ? AND COALESCE(recordKind, 'PROJECT') = 'FORM'")
+    .get(id) as any;
+  if (!existing) {
+    return res.status(404).json({ error: 'فرم ثبت‌شده یافت نشد.' });
+  }
+
+  const isCreatorStepEdit = isUserActiveCreatorStepTurn(existing, currentUser.id);
+  const canCreatorPendingEdit = Boolean(
+    hasPermission(currentUser, 'forms.submit') &&
+      existing.createdById === currentUser.id &&
+      existing.status !== 'APPROVED' &&
+      existing.status !== 'REJECTED'
+  );
+  const hasFullFormEdit = hasPermission(currentUser, ['forms.edit', 'projects.edit', 'project_list.edit']);
+  if (!hasFullFormEdit && !isCreatorStepEdit && !canCreatorPendingEdit) {
+    return res.status(403).json({ error: 'شما مجاز به ویرایش این فرم نیستید.' });
+  }
+
+  const {
+    title,
+    code,
+    description,
+    location,
+    deadline,
+    deliveryDate,
+    budgetEstimated,
+    requirements,
+    workflowId,
+    status,
+  } = req.body || {};
+
+  const cleanTitle = title !== undefined ? String(title || '').trim() : existing.title;
+  if (!cleanTitle) {
+    return res.status(400).json({ error: 'عنوان فرم الزامی است.' });
+  }
+
+  let formFields: any[] = [];
+  try {
+    const parsed = JSON.parse(existing.formFieldsJson || '[]');
+    if (Array.isArray(parsed)) formFields = parsed;
+  } catch {
+    formFields = [];
+  }
+
+  const reqObj =
+    requirements !== undefined && requirements && typeof requirements === 'object'
+      ? requirements
+      : JSON.parse(existing.requirementsJson || '{}');
+  const validationErr = validateFormSubmissionRequirements(formFields, reqObj);
+  if (validationErr) {
+    return res.status(400).json({ error: validationErr });
+  }
+
+  if (status === 'APPROVED' && existing.status !== 'APPROVED') {
+    const effectiveWfId = workflowId || existing.workflowId || 'wf-standard';
+    const hasWorkflowSteps =
+      ((db.prepare('SELECT count(*) as count FROM workflow_steps WHERE workflowId = ?').get(effectiveWfId) as any)?.count || 0) > 0;
+    if (hasWorkflowSteps && !hasPermission(currentUser, 'projects.manual_approve')) {
+      return res.status(403).json({
+        error: 'امکان تایید نهایی دستی بدون طی گردش کار وجود ندارد.',
+      });
+    }
+  }
+
+  const effectiveWorkflowId = hasFullFormEdit ? workflowId || existing.workflowId : existing.workflowId;
+  const effectiveStatus = hasFullFormEdit ? status : undefined;
+  const isWorkflowChanged = Boolean(effectiveWorkflowId && effectiveWorkflowId !== existing.workflowId);
+
+  let nextStepOrder = existing.currentStepOrder ?? 1;
+  let nextPositionId = existing.currentPositionId ?? null;
+  let nextTaskTitle = existing.currentTaskTitle ?? null;
+  let nextMajorityResult = existing.majorityResult ?? 'PENDING';
+
+  if (isWorkflowChanged) {
+    nextStepOrder = 1;
+    const firstStep = db
+      .prepare('SELECT title, positionId, positionIdsJson, configJson FROM workflow_steps WHERE workflowId = ? ORDER BY stepOrder ASC LIMIT 1')
+      .get(effectiveWorkflowId) as any;
+    const firstCfg = parseStepConfig(firstStep?.configJson);
+    const firstPosIds = parseStepPositionIds(firstStep);
+    nextPositionId = firstCfg.assigneeMode === 'CREATOR' ? null : (firstPosIds[0] || firstStep?.positionId || null);
+    nextTaskTitle = firstCfg.taskTitle || firstStep?.title || null;
+    nextMajorityResult = 'PENDING';
+    db.prepare('DELETE FROM workflow_step_approvals WHERE projectId = ?').run(id);
+  }
+
+  if (effectiveStatus === 'APPROVED') {
+    nextMajorityResult = 'APPROVED';
+    nextPositionId = null;
+    nextTaskTitle = null;
+  } else if (effectiveStatus === 'REJECTED') {
+    nextMajorityResult = 'REJECTED';
+    nextPositionId = null;
+    nextTaskTitle = null;
+  } else if (effectiveStatus === 'NEEDS_REVISION') {
+    nextMajorityResult = 'NEEDS_REVISION';
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(`
+    UPDATE projects
+    SET title = ?, code = ?, description = ?, location = ?, deadline = ?, deliveryDate = ?, budgetEstimated = ?,
+        requirementsJson = ?, status = COALESCE(?, status), majorityResult = ?, workflowId = COALESCE(?, workflowId),
+        currentStepOrder = ?, currentPositionId = ?, currentTaskTitle = ?, updatedAt = ?
+    WHERE id = ?
+  `).run(
+    cleanTitle,
+    code !== undefined ? String(code || '').trim() || existing.code : existing.code,
+    description !== undefined ? String(description || '') : existing.description,
+    location !== undefined ? String(location || '') : existing.location,
+    deadline !== undefined ? String(deadline || '') : existing.deadline,
+    deliveryDate !== undefined ? String(deliveryDate || '') : existing.deliveryDate,
+    budgetEstimated !== undefined ? String(budgetEstimated || '') : existing.budgetEstimated,
+    JSON.stringify(reqObj),
+    effectiveStatus || null,
+    nextMajorityResult,
+    effectiveWorkflowId || null,
+    nextStepOrder,
+    nextPositionId,
+    nextTaskTitle,
+    now,
+    id
+  );
+
+  recordProjectHistory({
+    projectId: id,
+    stepOrder: nextStepOrder,
+    fromUserId: currentUser.id,
+    toPositionId: nextPositionId,
+    action: 'PROJECT_EDITED',
+    comment: `ویرایش فرم «${existing.formTitle || existing.productionType}» (${cleanTitle})`,
+    createdAt: now,
+  });
+
+  res.json({ success: true });
+});
+
+// Delete a submitted custom form
+apiRouter.delete('/form-submissions/:id', (req: Request, res: Response) => {
+  const currentUser = getCurrentUser(req);
+  if (!currentUser || !hasPermission(currentUser, ['forms.delete', 'project_list.delete', 'projects.delete'])) {
+    return res.status(403).json({ error: 'شما مجاز به حذف فرم ثبت‌شده نیستید.' });
+  }
+  const { id } = req.params;
+  const existing = db
+    .prepare("SELECT id FROM projects WHERE id = ? AND COALESCE(recordKind, 'PROJECT') = 'FORM'")
+    .get(id);
+  if (!existing) {
+    return res.status(404).json({ error: 'فرم ثبت‌شده یافت نشد.' });
+  }
+  db.prepare('DELETE FROM user_notifications WHERE projectId = ?').run(id);
+  db.prepare('DELETE FROM workflow_step_approvals WHERE projectId = ?').run(id);
+  db.prepare('DELETE FROM project_attachments WHERE projectId = ?').run(id);
+  db.prepare('DELETE FROM votes WHERE projectId = ?').run(id);
+  db.prepare('DELETE FROM messages WHERE projectId = ?').run(id);
+  db.prepare('DELETE FROM workflow_logs WHERE projectId = ?').run(id);
+  db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+  res.json({ success: true });
+});
+
 
 

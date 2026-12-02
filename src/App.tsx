@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { User, Project, DynamicField, ProjectType, CustomEntity, Position, DashboardStats, ProjectStructure, Workflow, PasswordResetRequest, PublicSettings, UserNotification } from './types';
+import { User, Project, DynamicField, ProjectType, CustomEntity, CustomForm, Position, DashboardStats, ProjectStructure, Workflow, PasswordResetRequest, PublicSettings, UserNotification } from './types';
 import { api } from './services/api';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
@@ -7,6 +7,8 @@ import { ProjectCard } from './components/ProjectCard';
 import { VotingModal } from './components/VotingModal';
 import { WorkflowTransitionModal } from './components/WorkflowTransitionModal';
 import { CreateProjectModal } from './components/CreateProjectModal';
+import { FormSubmissionModal } from './components/FormSubmissionModal';
+import { FormsWorkspace } from './components/FormsWorkspace';
 import { DynamicFieldsManager } from './components/DynamicFieldsManager';
 import { ProjectStructuresManager } from './components/ProjectStructuresManager';
 import { WorkflowManager } from './components/WorkflowManager';
@@ -56,6 +58,8 @@ export default function App() {
   // App Data
   const [projects, setProjects] = useState<Project[]>([]);
   const [allProjects, setAllProjects] = useState<Project[]>([]);
+  const [customForms, setCustomForms] = useState<CustomForm[]>([]);
+  const [formSubmissions, setFormSubmissions] = useState<Project[]>([]);
   const [dynamicFields, setDynamicFields] = useState<DynamicField[]>([]);
   const [projectTypes, setProjectTypes] = useState<ProjectType[]>([]);
   const [customEntities, setCustomEntities] = useState<CustomEntity[]>([]);
@@ -72,7 +76,7 @@ export default function App() {
   const [cartableFeedbackMsg, setCartableFeedbackMsg] = useState('');
 
   // Navigation & Filters
-  const [activeTab, setActiveTab] = useState<'projects' | 'project_list' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest'>('projects');
+  const [activeTab, setActiveTab] = useState<'projects' | 'project_list' | 'forms' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest'>('projects');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'MY_TURN' | 'PENDING_MY_VOTE' | 'APPROVED' | 'NEEDS_REVISION' | 'REJECTED'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [listStatusFilter, setListStatusFilter] = useState<'ALL' | 'MY_TURN' | 'IN_REVIEW' | 'APPROVED' | 'NEEDS_REVISION' | 'REJECTED'>('ALL');
@@ -83,6 +87,7 @@ export default function App() {
   const [workflowProject, setWorkflowProject] = useState<Project | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
+  const [editingFormSubmission, setEditingFormSubmission] = useState<Project | null>(null);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
   const [expandedListProjectIds, setExpandedListProjectIds] = useState<Record<string, boolean>>({});
 
@@ -280,9 +285,11 @@ export default function App() {
         ? api.getPasswordResetRequests().catch(() => [])
         : Promise.resolve([]);
 
-      const [prjs, allPrjs, flds, pTypes, ents, structs, usrs, pos, st, wfs, me, resets] = await Promise.all([
+      const [prjs, allPrjs, frms, frmSubs, flds, pTypes, ents, structs, usrs, pos, st, wfs, me, resets] = await Promise.all([
         api.getProjects('cartable').catch(() => []),
         canSeeProjectList ? api.getProjects('all').catch(() => []) : Promise.resolve([]),
+        api.getForms().catch(() => []),
+        api.getFormSubmissions().catch(() => []),
         api.getDynamicFields().catch(() => []),
         api.getProjectTypes().catch(() => []),
         api.getEntities().catch(() => []),
@@ -296,6 +303,8 @@ export default function App() {
       ]);
       setProjects(prjs);
       setAllProjects(allPrjs);
+      setCustomForms(frms);
+      setFormSubmissions(frmSubs);
       setDynamicFields(flds);
       setProjectTypes(pTypes);
       setCustomEntities(ents);
@@ -456,6 +465,8 @@ export default function App() {
     } else {
       setProjects([]);
       setAllProjects([]);
+      setCustomForms([]);
+      setFormSubmissions([]);
       setNotifications([]);
       setToastNotifs([]);
     }
@@ -509,6 +520,9 @@ export default function App() {
           ) {
             api.getProjects('cartable').then((prjs) => {
               if (isMounted) setProjects(prjs);
+            }).catch(() => {});
+            api.getFormSubmissions().then((frmSubs) => {
+              if (isMounted) setFormSubmissions(frmSubs);
             }).catch(() => {});
           }
         } catch {
@@ -597,6 +611,7 @@ export default function App() {
     const tabPermissions: Array<{ tab: typeof activeTab; perms: string[] }> = [
       { tab: 'projects', perms: ['projects.view', 'projects.cartable.view', 'projects.create', 'projects.edit', 'projects.delete', 'workflow.forward', 'voting.cast', 'voting.confidential.view_all'] },
       { tab: 'project_list', perms: ['project_list.view', 'project_list.create', 'project_list.edit', 'project_list.delete'] },
+      { tab: 'forms', perms: ['forms', 'forms.view', 'forms.submit', 'forms.manage', 'forms.view_all', 'forms.edit', 'forms.delete'] },
       { tab: 'structures', perms: ['structures.view', 'structures.create', 'structures.edit', 'structures.delete'] },
       { tab: 'workflows', perms: ['workflow.view', 'workflow.history.view', 'workflow.live_status.view', 'workflow.create', 'workflow.edit', 'workflow.delete'] },
       { tab: 'users', perms: ['system.users.view', 'system.users.create', 'system.users.edit', 'system.users.delete', 'system.permissions.manage', 'org.positions.view', 'org.positions.create', 'org.positions.edit', 'org.positions.delete'] },
@@ -616,6 +631,8 @@ export default function App() {
     api.logout();
     setNotifications([]);
     setToastNotifs([]);
+    setCustomForms([]);
+    setFormSubmissions([]);
     setCurrentUser(null);
   };
 
@@ -721,6 +738,7 @@ export default function App() {
         pendingVotesCount={pendingVotesCount}
         myTurnCount={myTurnCount}
         allProjectsCount={canViewProjectList ? allProjects.length : 0}
+        formsCount={formSubmissions.length}
         mobileOpen={mobileMenuOpen}
         setMobileOpen={setMobileMenuOpen}
         collapsed={sidebarCollapsed}
@@ -1162,8 +1180,12 @@ export default function App() {
                         onOpenVoteModal={(p) => setVotingProject(p)}
                         onOpenWorkflowModal={(p) => setWorkflowProject(p)}
                         onEditProject={(p) => {
-                          setEditingProject(p);
-                          setShowCreateModal(true);
+                          if (p.recordKind === 'FORM') {
+                            setEditingFormSubmission(p);
+                          } else {
+                            setEditingProject(p);
+                            setShowCreateModal(true);
+                          }
                         }}
                         onDeleteProject={handleDeleteProject}
                         onRefreshData={refreshData}
@@ -1407,8 +1429,12 @@ export default function App() {
                             onOpenVoteModal={(p) => setVotingProject(p)}
                             onOpenWorkflowModal={(p) => setWorkflowProject(p)}
                             onEditProject={(p) => {
-                              setEditingProject(p);
-                              setShowCreateModal(true);
+                              if (p.recordKind === 'FORM') {
+                                setEditingFormSubmission(p);
+                              } else {
+                                setEditingProject(p);
+                                setShowCreateModal(true);
+                              }
                             }}
                             onDeleteProject={handleDeleteProject}
                             onRefreshData={refreshData}
@@ -1420,6 +1446,21 @@ export default function App() {
                 </>
               )}
             </div>
+          )}
+
+          {/* ===================== TAB: FORMS & FORM BUILDER (فرم‌ها و فرم‌ساز) ===================== */}
+          {activeTab === 'forms' && (
+            <FormsWorkspace
+              currentUser={currentUser}
+              forms={customForms}
+              submissions={formSubmissions}
+              workflows={workflows}
+              entities={customEntities}
+              dynamicFields={dynamicFields}
+              onRefreshData={refreshData}
+              onOpenWorkflowModal={(p) => setWorkflowProject(p)}
+              onOpenVoteModal={(p) => setVotingProject(p)}
+            />
           )}
 
           {/* ===================== TAB: ORG CHART & PERMISSION TREE ===================== */}
@@ -1530,8 +1571,12 @@ export default function App() {
           onClose={() => setWorkflowProject(null)}
           onSuccess={refreshData}
           onOpenEditProject={(prj) => {
-            setEditingProject(prj);
-            setShowCreateModal(true);
+            if (prj.recordKind === 'FORM') {
+              setEditingFormSubmission(prj);
+            } else {
+              setEditingProject(prj);
+              setShowCreateModal(true);
+            }
           }}
         />
       )}
@@ -1551,6 +1596,20 @@ export default function App() {
           onSuccess={refreshData}
           editProject={editingProject}
           workflows={workflows}
+        />
+      )}
+
+      {/* Edit Submitted Custom Form Modal (from Cartable / Tracking) */}
+      {editingFormSubmission && (
+        <FormSubmissionModal
+          form={customForms.find((f) => f.id === editingFormSubmission.formId) || null}
+          editSubmission={editingFormSubmission}
+          workflows={workflows}
+          entities={customEntities}
+          currentUser={currentUser}
+          onClose={() => setEditingFormSubmission(null)}
+          onSuccess={refreshData}
+          onRefreshEntities={refreshDynamicFieldsData}
         />
       )}
 

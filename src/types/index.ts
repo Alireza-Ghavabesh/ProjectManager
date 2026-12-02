@@ -216,6 +216,48 @@ export interface ProjectType {
   projectCount?: number;
 }
 
+export type FormFieldType = DynamicFieldType | 'textarea' | 'date';
+
+export interface FormFieldDefinition {
+  id: string;
+  key: string;
+  label: string;
+  fieldType: FormFieldType;
+  unit?: string;
+  defaultValue?: string;
+  options?: string[];
+  entityId?: string | null;
+  entityTitle?: string | null;
+  required?: boolean;
+  placeholder?: string;
+  helpText?: string;
+  orderIndex?: number;
+}
+
+export interface CustomForm {
+  id: string;
+  title: string;
+  codePrefix: string;
+  description?: string;
+  titleLabel?: string;
+  icon?: string;
+  color?: string;
+  fields: FormFieldDefinition[];
+  defaultWorkflowId?: string | null;
+  defaultWorkflowTitle?: string | null;
+  allowWorkflowSelect?: boolean;
+  showLocation?: boolean;
+  showDeadline?: boolean;
+  showBudget?: boolean;
+  showAttachments?: boolean;
+  isActive?: boolean;
+  orderIndex?: number;
+  submissionCount?: number;
+  createdById?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface Vote {
   id: string;
   projectId: string;
@@ -448,6 +490,9 @@ export interface WorkflowTrackingItem {
   projectTitle: string;
   projectCode: string;
   workflowTrackingCode: string;
+  recordKind?: 'PROJECT' | 'FORM';
+  formId?: string | null;
+  formTitle?: string | null;
   productionType?: string;
   budgetEstimated?: string;
   deadline?: string;
@@ -498,6 +543,10 @@ export interface Project {
   title: string;
   code: string;
   description?: string;
+  recordKind?: 'PROJECT' | 'FORM';
+  formId?: string | null;
+  formTitle?: string | null;
+  formFields?: FormFieldDefinition[];
   productionType?: string;
   projectTypeId?: string | null;
   projectTypeTitle?: string | null;
@@ -667,6 +716,7 @@ export interface PublicSettings {
   login_logo_url?: string | null;
   max_file_size_mb?: string;
   max_upload_size_mb?: string;
+  auth_login_mode?: 'BOTH' | 'USERNAME_ONLY' | 'MOBILE_ONLY';
 }
 
 export interface UploadProgressInfo {

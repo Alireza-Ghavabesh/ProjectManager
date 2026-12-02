@@ -161,6 +161,7 @@ export const WorkflowTrackingView: React.FC<WorkflowTrackingViewProps> = ({
           (it.workflowTrackingCode || '').toLowerCase().includes(q) ||
           (it.projectCode || '').toLowerCase().includes(q) ||
           (it.projectTitle || '').toLowerCase().includes(q) ||
+          (it.formTitle || '').toLowerCase().includes(q) ||
           (it.workflowTitle || '').toLowerCase().includes(q) ||
           (it.creatorName || '').toLowerCase().includes(q) ||
           (it.currentPositionTitle || '').toLowerCase().includes(q) ||
@@ -690,6 +691,11 @@ export const WorkflowTrackingView: React.FC<WorkflowTrackingViewProps> = ({
                     <h4 className="text-sm sm:text-base font-extrabold text-slate-900">
                       {item.projectTitle}
                     </h4>
+                    {item.recordKind === 'FORM' && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-teal-50 text-teal-800 border border-teal-200">
+                        فرم{item.formTitle ? `: ${item.formTitle}` : ''}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-2 flex-wrap">
@@ -837,8 +843,8 @@ export const WorkflowTrackingView: React.FC<WorkflowTrackingViewProps> = ({
                     {isFinished ? (
                       <div className="p-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-600">
                         {item.status === 'APPROVED'
-                          ? 'این پروژه در گردش کار به تصویب نهایی رسیده است و در انتظار اقدام هیچ شخصی نیست.'
-                          : 'این پروژه در گردش کار رد و مختومه شده است.'}
+                          ? `این ${item.recordKind === 'FORM' ? 'فرم' : 'پروژه'} در گردش کار به تصویب نهایی رسیده است و در انتظار اقدام هیچ شخصی نیست.`
+                          : `این ${item.recordKind === 'FORM' ? 'فرم' : 'پروژه'} در گردش کار رد و مختومه شده است.`}
                       </div>
                     ) : !canViewLiveStatus ? (
                       <div className="p-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-500 flex items-center gap-2">

@@ -476,6 +476,37 @@ export function initDatabase() {
 
     CREATE INDEX IF NOT EXISTS idx_user_notifications_user
       ON user_notifications(userId, channel, isDismissed, createdAt);
+
+    CREATE TABLE IF NOT EXISTS mobile_otp_codes (
+      phone TEXT PRIMARY KEY,
+      codeHash TEXT NOT NULL,
+      expiresAt TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      lastSentAt TEXT NOT NULL,
+      createdAt TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS custom_forms (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      codePrefix TEXT DEFAULT 'FRM',
+      description TEXT DEFAULT '',
+      titleLabel TEXT DEFAULT 'عنوان درخواست',
+      icon TEXT DEFAULT 'FileSpreadsheet',
+      color TEXT DEFAULT 'indigo',
+      fieldsJson TEXT DEFAULT '[]',
+      defaultWorkflowId TEXT REFERENCES workflows(id) ON DELETE SET NULL,
+      allowWorkflowSelect INTEGER DEFAULT 0,
+      showLocation INTEGER DEFAULT 0,
+      showDeadline INTEGER DEFAULT 0,
+      showBudget INTEGER DEFAULT 0,
+      showAttachments INTEGER DEFAULT 1,
+      isActive INTEGER DEFAULT 1,
+      orderIndex INTEGER DEFAULT 0,
+      createdById TEXT REFERENCES users(id) ON DELETE SET NULL,
+      createdAt TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    );
   `);
 
   // Safe columns migration for positions if already existed
@@ -564,6 +595,18 @@ export function initDatabase() {
   try {
     db.prepare('ALTER TABLE projects ADD COLUMN currentTaskTitle TEXT').run();
   } catch (e) {}
+  try {
+    db.prepare("ALTER TABLE projects ADD COLUMN recordKind TEXT DEFAULT 'PROJECT'").run();
+  } catch (e) {}
+  try {
+    db.prepare('ALTER TABLE projects ADD COLUMN formId TEXT REFERENCES custom_forms(id) ON DELETE SET NULL').run();
+  } catch (e) {}
+  try {
+    db.prepare('ALTER TABLE projects ADD COLUMN formTitle TEXT').run();
+  } catch (e) {}
+  try {
+    db.prepare('ALTER TABLE projects ADD COLUMN formFieldsJson TEXT').run();
+  } catch (e) {}
 
   try {
     const wfStepsTbl = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='workflow_steps'").get() as { sql?: string } | undefined;
@@ -612,6 +655,7 @@ function seedInitialData() {
   const isFirstCrudMigration = !db.prepare("SELECT 1 FROM permissions WHERE code = 'projects.view'").get();
   const isProjectListMigration = !db.prepare("SELECT 1 FROM permissions WHERE code = 'project_list.view'").get();
   const isLiveStatusMigration = !db.prepare("SELECT 1 FROM permissions WHERE code = 'workflow.live_status.view'").get();
+  const isFormsPermMigration = !db.prepare("SELECT 1 FROM permissions WHERE code = 'forms.view'").get();
 
   const permissionsData: Array<[string, string, string, string, string | null, string, number]> = [
     // Entity 1: کارتابل پروژه‌ها
@@ -695,6 +739,15 @@ function seedInitialData() {
     ['p-55', 'chat.view', 'نمایش تالار گفتگو و پیام‌ها', 'ارتباطات', 'chat', 'مشاهده تاریخچه پیام‌های گروهی و خصوصی شورا', 0],
     ['p-26', 'chat.group.send', 'ارسال پیام در گروه عمومی شورا', 'ارتباطات', 'chat', 'ثبت پیام جدید در گفتگوی گروهی اعضا', 0],
     ['p-27', 'chat.direct.send', 'ارسال پیام خصوصی (پی‌وی)', 'ارتباطات', 'chat', 'ارسال پیام دو نفره به اعضای شورا و مدیران', 0],
+
+    // Entity 11: فرم‌ها و فرم‌ساز پویا
+    ['p-65', 'forms', 'فرم‌ها و فرم‌ساز', 'فرم‌ها و فرم‌ساز', null, 'طراحی فرم‌های دلخواه، ثبت فرم توسط کاربران، مشاهده و مدیریت فرم‌های ثبت‌شده', 0],
+    ['p-66', 'forms.view', 'نمایش فرم‌های مرتبط و من', 'فرم‌ها و فرم‌ساز', 'forms', 'مشاهده فرم‌های قابل ثبت و فرم‌های ارسالی خود کاربر یا ارجاع‌شده به او', 0],
+    ['p-67', 'forms.submit', 'ثبت و پر کردن فرم', 'فرم‌ها و فرم‌ساز', 'forms', 'تکمیل و ارسال فرم‌های فعال تعریف‌شده در سامانه به گردش کار', 0],
+    ['p-68', 'forms.manage', 'طراحی و مدیریت فرم‌ساز', 'فرم‌ها و فرم‌ساز', 'forms', 'ساخت فرم جدید با عنوان دلخواه، تعریف فیلدها و اتصال گردش کار به فرم', 0],
+    ['p-69', 'forms.view_all', 'نمایش همه فرم‌های ثبت‌شده سامانه', 'فرم‌ها و فرم‌ساز', 'forms', 'مشاهده فهرست کامل فرم‌های ثبت‌شده توسط همه کاربران سامانه', 0],
+    ['p-70', 'forms.edit', 'ویرایش فرم‌های ثبت‌شده', 'فرم‌ها و فرم‌ساز', 'forms', 'ویرایش اطلاعات و پیوست‌های فرم‌های ثبت‌شده', 0],
+    ['p-71', 'forms.delete', 'حذف فرم‌های ثبت‌شده', 'فرم‌ها و فرم‌ساز', 'forms', 'حذف فرم‌های ثبت‌شده از سامانه', 1],
   ];
 
   // Upsert all canonical permissions cleanly without breaking foreign keys
@@ -862,6 +915,47 @@ function seedInitialData() {
       const insertUsrPerm = db.prepare('INSERT OR IGNORE INTO user_permissions (userId, permissionCode) VALUES (?, ?)');
       for (const adm of existingAdmins) {
         try { insertUsrPerm.run(adm.id, 'workflow.live_status.view'); } catch (e) {}
+      }
+    } catch (e) {}
+  }
+
+  // One-time additive migration for Forms & Form Builder permissions
+  if (isFormsPermMigration) {
+    const allFormsCodes = ['forms', 'forms.view', 'forms.submit', 'forms.manage', 'forms.view_all', 'forms.edit', 'forms.delete'];
+    const basicFormsCodes = ['forms', 'forms.view', 'forms.submit'];
+    for (const posId of ['pos-1', 'pos-root']) {
+      if (existingPosSet.has(posId)) {
+        for (const code of allFormsCodes) {
+          try { insertPosPerm.run(posId, code); } catch (e) {}
+        }
+      }
+    }
+    for (const posId of ['pos-2', 'pos-3', 'pos-4', 'pos-5', 'pos-dept-prod', 'pos-dept-eval']) {
+      if (existingPosSet.has(posId)) {
+        for (const code of basicFormsCodes) {
+          try { insertPosPerm.run(posId, code); } catch (e) {}
+        }
+      }
+    }
+    try {
+      const existingAdmins = db.prepare("SELECT id FROM users WHERE role = 'ADMIN'").all() as { id: string }[];
+      const insertUsrPerm = db.prepare('INSERT OR IGNORE INTO user_permissions (userId, permissionCode) VALUES (?, ?)');
+      for (const adm of existingAdmins) {
+        for (const code of allFormsCodes) {
+          try { insertUsrPerm.run(adm.id, code); } catch (e) {}
+        }
+      }
+      const subRow = db.prepare("SELECT id FROM users WHERE username = 'karbar'").get() as { id: string } | undefined;
+      if (subRow) {
+        for (const code of basicFormsCodes) {
+          try { insertUsrPerm.run(subRow.id, code); } catch (e) {}
+        }
+      }
+      const insertSpp = db.prepare('INSERT OR IGNORE INTO structure_position_permissions (structurePositionId, permissionCode) VALUES (?, ?)');
+      if (db.prepare("SELECT 1 FROM structure_positions WHERE id = 'sp-org-root'").get()) {
+        for (const code of allFormsCodes) {
+          try { insertSpp.run('sp-org-root', code); } catch (e) {}
+        }
       }
     } catch (e) {}
   }
@@ -1531,6 +1625,8 @@ function seedInitialData() {
   ensureSetting('sms_api_key', '', 'کلید دسترسی API ارائه‌دهنده پیامک');
   ensureSetting('sms_sender_number', '10008585', 'شماره خط اختصاصی ارسال‌کننده پیامک');
   ensureSetting('sms_api_url', '', 'آدرس وب‌سرویس در صورت استفاده از ارائه‌دهنده سفارشی');
+  ensureSetting('auth_login_mode', 'BOTH', 'روش مجاز ورود و ثبت‌نام کاربران (BOTH، USERNAME_ONLY، MOBILE_ONLY)');
+  ensureSetting('default_user_group_ids', '[]', 'شناسه‌های گروه‌های کاربری پیش‌فرض برای عضویت خودکار کاربران جدید');
 
   // Seed default SMS rules if none exist
   try {

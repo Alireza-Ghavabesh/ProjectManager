@@ -21,12 +21,23 @@ export function formatSmsTemplate(template: string, vars: Record<string, string>
   return result;
 }
 
+// Automatically append "لغو۱۱" at the end of every SMS without duplicating it
+export function appendSmsCancelFooter(message: string): string {
+  const trimmed = String(message ?? '').trimEnd();
+  if (!trimmed) return 'لغو۱۱';
+  if (/(?:^|\s|\n)لغو\s*[1۱]{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return `${trimmed}\nلغو۱۱`;
+}
+
 // Send an SMS message through the configured provider
 export async function sendSmsViaProvider(
   phone: string,
-  message: string,
+  rawMessage: string,
   settings: Record<string, string>
 ): Promise<{ success: boolean; providerResponse: string; simulated: boolean }> {
+  const message = appendSmsCancelFooter(rawMessage);
   const provider = settings.sms_provider || 'kavenegar';
   const apiKey = (settings.sms_api_key || '').trim();
   const senderNumber = settings.sms_sender_number || '10008585';
@@ -389,7 +400,7 @@ export async function triggerSmsForEvent(params: TriggerEventParams): Promise<{ 
         ...(extraData || {}),
       };
 
-      const finalMessage = formatSmsTemplate(rule.messageTemplate, templateVars);
+      const finalMessage = appendSmsCancelFooter(formatSmsTemplate(rule.messageTemplate, templateVars));
       const sendResult = await sendSmsViaProvider(phone, finalMessage, settings);
 
       const logId = `sms-${randomUUID().substring(0, 8)}`;

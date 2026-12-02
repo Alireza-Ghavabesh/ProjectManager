@@ -15,17 +15,19 @@ import {
   GitBranch,
   Settings,
   Radio,
-  FolderKanban
+  FolderKanban,
+  FileSpreadsheet
 } from 'lucide-react';
 
 interface SidebarProps {
   currentUser: User;
-  activeTab: 'projects' | 'project_list' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest';
-  setActiveTab: (tab: 'projects' | 'project_list' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest') => void;
+  activeTab: 'projects' | 'project_list' | 'forms' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest';
+  setActiveTab: (tab: 'projects' | 'project_list' | 'forms' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest') => void;
   onLogout: () => void;
   pendingVotesCount?: number;
   myTurnCount?: number;
   allProjectsCount?: number;
+  formsCount?: number;
   mobileOpen: boolean;
   setMobileOpen: (open: boolean) => void;
   collapsed: boolean;
@@ -45,6 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   pendingVotesCount = 0,
   myTurnCount = 0,
   allProjectsCount = 0,
+  formsCount = 0,
   mobileOpen,
   setMobileOpen,
   collapsed,
@@ -85,6 +88,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
           badge: allProjectsCount > 0 ? `${allProjectsCount}` : null,
           badgeColor: 'bg-indigo-500/15 text-indigo-700 border-indigo-200',
           permission: ['project_list.view', 'project_list.create', 'project_list.edit', 'project_list.delete'],
+        },
+        {
+          id: 'forms' as const,
+          title: 'فرم‌ها و فرم‌ساز',
+          shortTitle: 'فرم‌ها',
+          icon: FileSpreadsheet,
+          badge: formsCount > 0 ? `${formsCount}` : null,
+          badgeColor: 'bg-teal-500/15 text-teal-700 border-teal-200',
+          permission: ['forms', 'forms.view', 'forms.submit', 'forms.manage', 'forms.view_all', 'forms.edit', 'forms.delete'],
         },
       ],
     },

@@ -27,9 +27,11 @@ import {
   UserCheck,
   Download,
   Database,
+  FileSpreadsheet,
 } from 'lucide-react';
 
 import { ProjectAttachments } from './ProjectAttachments';
+import { FormFieldValueDisplay, extractFormFieldValue } from './DynamicFormFieldInput';
 import { formatBudgetDisplay, isDeadlineExpired } from '../utils/formatters';
 import { hasPerm } from '../utils/permissions';
 import { getActionBadgeMeta } from '../utils/workflowActions';
@@ -47,7 +49,7 @@ interface ProjectCardProps {
   onEditProject?: (project: Project) => void;
   onDeleteProject?: (projectId: string) => void;
   onRefreshData?: () => void;
-  viewContext?: 'cartable' | 'project_list';
+  viewContext?: 'cartable' | 'project_list' | 'form_list';
 }
 
 export const ProjectCard: React.FC<ProjectCardProps> = ({
@@ -79,14 +81,26 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
     }
   };
 
+  const isFormRecord = project.recordKind === 'FORM';
+  const recordNoun = isFormRecord ? 'فرم' : 'پروژه';
   const isListContext = viewContext === 'project_list';
-  const canEditProject = isListContext
+  const canEditProject = isFormRecord
+    ? hasPerm(currentUser, ['forms.edit', 'projects.edit', 'project_list.edit']) ||
+      (hasPerm(currentUser, 'forms.submit') &&
+        currentUser.id === project.createdById &&
+        project.status !== 'APPROVED' &&
+        project.status !== 'REJECTED')
+    : isListContext
     ? hasPerm(currentUser, 'project_list.edit')
     : hasPerm(currentUser, 'projects.edit');
-  const canDeleteProject = isListContext
+  const canDeleteProject = isFormRecord
+    ? hasPerm(currentUser, ['forms.delete', 'project_list.delete', 'projects.delete'])
+    : isListContext
     ? hasPerm(currentUser, 'project_list.delete')
     : hasPerm(currentUser, 'projects.delete');
-  const canCreateProject = isListContext
+  const canCreateProject = isFormRecord
+    ? hasPerm(currentUser, 'forms.submit')
+    : isListContext
     ? hasPerm(currentUser, 'project_list.create')
     : hasPerm(currentUser, 'projects.create');
   const canManualApprove = hasPerm(currentUser, 'projects.manual_approve');
@@ -99,7 +113,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
   const canManageAttachments = canEditProject || (canCreateProject && currentUser.id === project.createdById);
 
   const handleManualApprove = async () => {
-    if (!confirm(`آیا از تایید نهایی دستی پروژه «${project.title}» خارج از روال عادی گردش کار اطمینان دارید؟`)) {
+    if (!confirm(`آیا از تایید نهایی دستی ${recordNoun} «${project.title}» خارج از روال عادی گردش کار اطمینان دارید؟`)) {
       return;
     }
     setManualApproving(true);
@@ -270,7 +284,14 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
       unit: '',
       value: val,
     }));
-  const totalRequirementCount = visibleRootFields.length + legacyEntries.length;
+  const formFieldsList = isFormRecord && Array.isArray(project.formFields) ? project.formFields : [];
+  const visibleFormFields = formFieldsList.filter((fld) =>
+    isMeaningfulValue(extractFormFieldValue(reqObj, fld.id), fld.fieldType)
+  );
+  const totalRequirementCount =
+    isFormRecord && formFieldsList.length > 0
+      ? visibleFormFields.length
+      : visibleRootFields.length + legacyEntries.length;
 
   const steps = project.workflowSteps || [];
   const hasWorkflow = Boolean(project.hasWorkflow || project.workflowId || steps.length > 0);
@@ -382,6 +403,12 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                 <h3 className="text-sm font-bold text-slate-900 truncate">
                   {project.title}
                 </h3>
+                {isFormRecord && (
+                  <span className="shrink-0 inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-200 whitespace-nowrap">
+                    <FileSpreadsheet className="w-3 h-3 text-teal-600" />
+                    <span>{project.formTitle ? `فرم: ${project.formTitle}` : 'فرم'}</span>
+                  </span>
+                )}
                 {isMyTurnInWorkflow && (
                   <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-600 text-white whitespace-nowrap">
                     نوبت شما
@@ -417,7 +444,9 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                   </>
                 )}
                 <span aria-hidden="true">·</span>
-                <span className="truncate">{project.projectTypeTitle || project.productionType || 'تولید محتوا'}</span>
+                <span className="truncate">
+                  {project.formTitle || project.projectTypeTitle || project.productionType || 'تولید محتوا'}
+                </span>
                 {attachmentCount > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -439,7 +468,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                   {project.currentTaskTitle || 'نیاز به اصلاح'}
                 </span>
                 <span className="text-[11px] text-amber-700 truncate max-w-full">
-                  کارتابل ثبت‌کننده اولیه پروژه
+                  کارتابل ثبت‌کننده اولیه {recordNoun}
                 </span>
               </>
             ) : steps.length > 0 ? (
@@ -681,7 +710,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                     <span>
                       {isCreatorRevisionTurn || isCreatorAssignedStep
                         ? 'ویرایش و بارگذاری فایل‌ها'
-                        : 'ویرایش پروژه'}
+                        : `ویرایش ${recordNoun}`}
                     </span>
                   </button>
                 )}
@@ -689,7 +718,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      if (confirm(`آیا از حذف پروژه «${project.title}» اطمینان دارید؟`)) {
+                      if (confirm(`آیا از حذف ${recordNoun} «${project.title}» اطمینان دارید؟`)) {
                         onDeleteProject(project.id);
                       }
                     }}
@@ -744,7 +773,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                 <div className="flex items-center gap-2 flex-wrap tabular-nums">
                   {isCreatorRevisionTurn ? (
                     <span className="text-amber-800 font-bold">
-                      کارتابل ثبت‌کننده پروژه (نیازمند اصلاح و ارسال مجدد)
+                      کارتابل ثبت‌کننده {recordNoun} (نیازمند اصلاح و ارسال مجدد)
                     </span>
                   ) : !isCompletedOrRejected &&
                     project.currentStepApprovalProgress &&
@@ -918,15 +947,55 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
           <div>
             <div className="text-xs font-bold text-slate-800 mb-2 flex items-center justify-between">
               <span className="flex items-center gap-1.5">
-                <Users className="w-3.5 h-3.5 text-indigo-600" />
-                فیلدهای مصوب نیازهای پروژه (ساختار پویا)
+                {isFormRecord ? (
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-teal-600" />
+                ) : (
+                  <Users className="w-3.5 h-3.5 text-indigo-600" />
+                )}
+                {isFormRecord
+                  ? `فیلدهای ثبت‌شده در فرم${project.formTitle ? ` «${project.formTitle}»` : ''}`
+                  : 'فیلدهای مصوب نیازهای پروژه (ساختار پویا)'}
               </span>
               <span className="text-[11px] text-slate-500 tabular-nums">
                 {totalRequirementCount} فیلد ثبت شده
               </span>
             </div>
 
-            {totalRequirementCount > 0 ? (
+            {isFormRecord && formFieldsList.length > 0 ? (
+              visibleFormFields.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {visibleFormFields.map((fld) => (
+                    <div
+                      key={fld.id}
+                      className={`p-3 rounded-xl border border-slate-200/80 bg-slate-50/70 space-y-1 ${
+                        fld.fieldType === 'textarea' ||
+                        fld.fieldType === 'entity' ||
+                        fld.fieldType === 'entity_multiselect' ||
+                        fld.fieldType === 'multiselect'
+                          ? 'sm:col-span-2 lg:col-span-2'
+                          : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-500">{fld.label}</span>
+                        {fld.unit && fld.fieldType !== 'currency' && (
+                          <span className="text-[10px] text-slate-400">{fld.unit}</span>
+                        )}
+                      </div>
+                      <FormFieldValueDisplay
+                        field={fld}
+                        value={extractFormFieldValue(reqObj, fld.id)}
+                        entities={entities}
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-slate-50 text-slate-500 text-xs text-center border border-slate-200">
+                  فیلدی در این فرم تکمیل نشده است
+                </div>
+              )
+            ) : totalRequirementCount > 0 ? (
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
                 {visibleRootFields.map((fld) => {
                   const val = reqObj[fld.key];
@@ -1246,7 +1315,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                     : project.status === 'REJECTED'
                     ? 'رد شده در گردش کار'
                     : isCreatorRevisionTurn
-                    ? 'کارتابل ثبت‌کننده پروژه (نیازمند اصلاح و ارسال مجدد به گام ۱)'
+                    ? `کارتابل ثبت‌کننده ${recordNoun} (نیازمند اصلاح و ارسال مجدد به گام ۱)`
                     : `مرحله ${rawStepOrder} از ${steps.length}: ${currentStep?.title || 'در حال بررسی'}`}
                 </span>
                 {!isCompletedOrRejected && !isCreatorRevisionTurn && project.currentPositionTitle && (
@@ -1288,7 +1357,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                 )}
                 {!isCompletedOrRejected && isCreatorAssignedStep && currentStep?.config?.approveTarget !== 'END_APPROVED' && (
                   <span className="text-[10px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-lg border border-amber-200">
-                    در این گام می‌توانید مشخصات پروژه را ویرایش و فایل‌های ساخته‌شده را در بخش پیوست‌ها بارگذاری کنید، سپس ارسال نمایید.
+                    در این گام می‌توانید مشخصات {recordNoun} را ویرایش و فایل‌های مرتبط را در بخش پیوست‌ها بارگذاری کنید، سپس ارسال نمایید.
                   </span>
                 )}
               </div>
@@ -1329,7 +1398,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                   </span>
                 ) : !isCompletedOrRejected ? (
                   <span className="text-[11px] font-semibold text-slate-500 bg-white px-2.5 py-1 rounded-lg border border-slate-200">
-                    {isCreatorRevisionTurn ? 'در کارتابل ثبت‌کننده پروژه جهت اصلاح' : 'نوبت بررسی با سمت دیگری است'}
+                    {isCreatorRevisionTurn ? `در کارتابل ثبت‌کننده ${recordNoun} جهت اصلاح` : 'نوبت بررسی با سمت دیگری است'}
                   </span>
                 ) : null}
               </div>
@@ -1343,7 +1412,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                 <div className="flex items-center gap-2 flex-wrap">
                   <History className="w-4 h-4 text-indigo-600 shrink-0" />
                   <span className="text-xs font-extrabold text-slate-900">
-                    وضعیت پروژه، تاریخچه آرا و اقدامات گردش کار
+                    وضعیت {recordNoun}، تاریخچه آرا و اقدامات گردش کار
                   </span>
                   {canViewWorkflowHistory && (
                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white text-indigo-700 border border-indigo-200 tabular-nums">
@@ -1433,7 +1502,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                                 )}
                                 <span className="truncate">
                                   {st.config?.assigneeMode === 'CREATOR'
-                                    ? 'ثبت‌کننده اولیه پروژه'
+                                    ? `ثبت‌کننده اولیه ${recordNoun}`
                                     : st.positions && st.positions.length > 0
                                     ? st.positions.map((p) => p.title).join('، ')
                                     : st.positionTitle || 'سمت نامشخص'}
@@ -1644,7 +1713,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                       </div>
                     ) : (
                       <div className="p-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-500 text-center">
-                        هنوز رویدادی در گردش کار این پروژه ثبت نشده است.
+                        هنوز رویدادی در گردش کار این {recordNoun} ثبت نشده است.
                       </div>
                     )}
                   </div>
@@ -1772,7 +1841,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                     ))
                   ) : (
                     <div className="p-4 rounded-xl bg-slate-50 text-center text-xs text-slate-500 border border-slate-200">
-                      هنوز هیچ رایی برای این پروژه در سامانه ثبت نشده است.
+                      هنوز هیچ رایی برای این {recordNoun} در سامانه ثبت نشده است.
                     </div>
                   )}
                 </div>

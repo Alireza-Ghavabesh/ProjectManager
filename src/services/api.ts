@@ -1,4 +1,4 @@
-import { Position, User, UserGroup, DynamicField, ProjectType, CustomEntity, CustomEntityRecord, EntityFieldSchema, FieldFileValue, Project, ChatMessage, DashboardStats, Permission, Workflow, WorkflowDiagramLayout, WorkflowLog, WorkflowTrackingItem, ProjectStructure, StructurePositionNode, StructurePositionSummary, ProjectAttachment, SystemSetting, PasswordResetRequest, SmsRule, SmsLog, PublicSettings, UploadProgressInfo, UserNotification } from '../types';
+import { Position, User, UserGroup, DynamicField, ProjectType, CustomEntity, CustomEntityRecord, EntityFieldSchema, FieldFileValue, Project, ChatMessage, DashboardStats, Permission, Workflow, WorkflowDiagramLayout, WorkflowLog, WorkflowTrackingItem, ProjectStructure, StructurePositionNode, StructurePositionSummary, ProjectAttachment, SystemSetting, PasswordResetRequest, SmsRule, SmsLog, PublicSettings, UploadProgressInfo, UserNotification, CustomForm } from '../types';
 
 class ApiService {
   getToken(): string | null {
@@ -49,6 +49,55 @@ class ApiService {
       sessionStorage.setItem('council_jwt_user', JSON.stringify(data.user));
     }
     // Clean any old localStorage tokens to ensure private/new windows never leak
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('council_jwt_token');
+      localStorage.removeItem('council_jwt_user');
+      localStorage.removeItem('council_token');
+      localStorage.removeItem('council_user');
+    }
+
+    return data;
+  }
+
+  async sendMobileOtp(phone: string): Promise<{
+    success: boolean;
+    phone: string;
+    expiresInSeconds: number;
+    simulated?: boolean;
+    demoCode?: string;
+    message?: string;
+  }> {
+    const res = await fetch('/api/auth/mobile/send-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'خطا در ارسال کد تایید');
+    }
+    return data;
+  }
+
+  async verifyMobileOtp(
+    phone: string,
+    code: string,
+    name?: string
+  ): Promise<{ token: string; user: User; isNewUser: boolean }> {
+    const res = await fetch('/api/auth/mobile/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone, code, name }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'کد تایید نامعتبر است');
+    }
+
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem('council_jwt_token', data.token);
+      sessionStorage.setItem('council_jwt_user', JSON.stringify(data.user));
+    }
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem('council_jwt_token');
       localStorage.removeItem('council_jwt_user');
@@ -1136,11 +1185,16 @@ class ApiService {
       if (!res.ok) throw new Error('خطا در دریافت مشخصات ظاهری');
       const data = await res.json();
       const s = data.settings || data;
+      const mode =
+        s.auth_login_mode === 'USERNAME_ONLY' || s.auth_login_mode === 'MOBILE_ONLY'
+          ? s.auth_login_mode
+          : 'BOTH';
       return {
         login_title: s.login_title || 'شورای تولید و ارزیابی',
         login_subtitle: s.login_subtitle !== undefined ? s.login_subtitle : 'سامانه جامع کارتابل مصوبات و مدیریت طرح‌ها',
         login_logo_url: s.login_logo_url || null,
         max_upload_size_mb: s.max_upload_size_mb || '1024',
+        auth_login_mode: mode,
       };
     } catch (e) {
       return {
@@ -1148,6 +1202,7 @@ class ApiService {
         login_subtitle: 'سامانه جامع کارتابل مصوبات و مدیریت طرح‌ها',
         login_logo_url: null,
         max_upload_size_mb: '1024',
+        auth_login_mode: 'BOTH',
       };
     }
   }
@@ -1282,6 +1337,118 @@ class ApiService {
       headers: { 'Content-Type': 'application/json', ...this.getAuthHeader() },
       body: JSON.stringify({ ids }),
     });
+  }
+
+  // Custom Form Builder & Submissions
+  async getForms(includeInactive = false): Promise<CustomForm[]> {
+    const query = includeInactive ? '?includeInactive=1' : '';
+    const res = await fetch(`/api/forms${query}`, {
+      headers: this.getAuthHeader(),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return data.forms || [];
+  }
+
+  async createForm(payload: Partial<CustomForm>): Promise<CustomForm> {
+    const res = await fetch('/api/forms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeader() },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'خطا در ایجاد فرم');
+    return data.form;
+  }
+
+  async updateForm(id: string, payload: Partial<CustomForm>): Promise<CustomForm> {
+    const res = await fetch(`/api/forms/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeader() },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'خطا در ویرایش فرم');
+    return data.form;
+  }
+
+  async deleteForm(id: string): Promise<void> {
+    const res = await fetch(`/api/forms/${id}`, {
+      method: 'DELETE',
+      headers: this.getAuthHeader(),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'خطا در حذف فرم');
+    }
+  }
+
+  async getFormSubmissions(formId?: string): Promise<Project[]> {
+    const query = formId ? `?formId=${encodeURIComponent(formId)}` : '';
+    const res = await fetch(`/api/form-submissions${query}`, {
+      headers: this.getAuthHeader(),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return data.submissions || [];
+  }
+
+  async submitForm(payload: {
+    formId: string;
+    title: string;
+    code?: string;
+    description?: string;
+    location?: string;
+    deadline?: string;
+    deliveryDate?: string;
+    budgetEstimated?: string;
+    requirements?: Record<string, any>;
+    workflowId?: string;
+    status?: string;
+  }): Promise<{ success: boolean; submissionId: string; projectId: string; workflowId: string; workflowTrackingCode?: string }> {
+    const res = await fetch('/api/form-submissions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeader() },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'خطا در ثبت فرم');
+    return data;
+  }
+
+  async updateFormSubmission(
+    id: string,
+    payload: {
+      title?: string;
+      code?: string;
+      description?: string;
+      location?: string;
+      deadline?: string;
+      deliveryDate?: string;
+      budgetEstimated?: string;
+      requirements?: Record<string, any>;
+      workflowId?: string;
+      status?: string;
+    }
+  ): Promise<void> {
+    const res = await fetch(`/api/form-submissions/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeader() },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'خطا در بروزرسانی فرم ثبت‌شده');
+  }
+
+  async deleteFormSubmission(id: string): Promise<void> {
+    const res = await fetch(`/api/form-submissions/${id}`, {
+      method: 'DELETE',
+      headers: this.getAuthHeader(),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'خطا در حذف فرم ثبت‌شده');
+    }
   }
 }
 

@@ -1,6 +1,12 @@
 import crypto from 'crypto';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'council-system-secure-jwt-secret-key-2026';
+const RUNTIME_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+
+export function getServerHmacSecret(): string {
+  return process.env.JWT_SECRET?.trim() || RUNTIME_FALLBACK_SECRET;
+}
+
+const JWT_SECRET = getServerHmacSecret();
 
 function base64UrlEncode(str: string): string {
   return Buffer.from(str)

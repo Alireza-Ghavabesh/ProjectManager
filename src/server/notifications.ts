@@ -1,7 +1,7 @@
 import { Response } from 'express';
 import { randomUUID } from 'crypto';
 import { db } from './db.js';
-import { formatSmsTemplate, sendSmsViaProvider } from './sms.js';
+import { appendSmsCancelFooter, formatSmsTemplate, sendSmsViaProvider } from './sms.js';
 import type {
   WorkflowDiagramLayout,
   WorkflowNotificationRule,
@@ -542,10 +542,12 @@ export async function dispatchWorkflowNotifications(params: DispatchWorkflowNoti
 
         const smsTemplateStr = (rule.smsTemplate && rule.smsTemplate.trim()) || baseMessage;
         for (const [phone, name] of phoneMap.entries()) {
-          const smsText = formatSmsTemplate(smsTemplateStr, {
-            ...baseVars,
-            recipient_name: name || 'همکار گرامی',
-          });
+          const smsText = appendSmsCancelFooter(
+            formatSmsTemplate(smsTemplateStr, {
+              ...baseVars,
+              recipient_name: name || 'همکار گرامی',
+            })
+          );
           const sendResult = await sendSmsViaProvider(phone, smsText, smsSettings);
           const logId = `sms-${randomUUID().substring(0, 8)}`;
           const logStatus = sendResult.success ? (sendResult.simulated ? 'SIMULATED' : 'SENT') : 'FAILED';
