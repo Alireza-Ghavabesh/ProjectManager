@@ -394,9 +394,31 @@ export const SmsTestLab: React.FC = () => {
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-700/60">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-bold text-white">{att.name}</span>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-950 text-slate-400">
-                        HTTP {att.status} {att.statusText}
-                      </span>
+                      {att.status !== undefined && (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-950 text-slate-400">
+                          HTTP {att.status} {att.statusText}
+                        </span>
+                      )}
+                      {att.timedOut && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                          Timeout (20s)
+                        </span>
+                      )}
+                      {att.statusCodeNum !== null && att.statusCodeNum !== undefined && (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-950 text-sky-300">
+                          Code: {att.statusCodeNum}
+                        </span>
+                      )}
+                      {att.messageId && (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-emerald-950 text-emerald-300">
+                          messageId: {att.messageId}
+                        </span>
+                      )}
+                      {typeof att.cost === 'number' && (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-950 text-amber-300">
+                          cost: {att.cost}
+                        </span>
+                      )}
                     </div>
                     {att.durationMs !== undefined && (
                       <span className="text-[10px] text-slate-400 font-mono">
@@ -404,6 +426,12 @@ export const SmsTestLab: React.FC = () => {
                       </span>
                     )}
                   </div>
+
+                  {(att.errorMessage || att.error) && (
+                    <div className="mb-3 p-2.5 rounded-xl bg-rose-950/50 border border-rose-500/30 text-rose-200 text-xs">
+                      {att.errorMessage || att.error}
+                    </div>
+                  )}
 
                   {/* Target Endpoint URL display */}
                   <div className="mb-3 p-2 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] font-mono flex items-center gap-2 text-sky-300" dir="ltr">

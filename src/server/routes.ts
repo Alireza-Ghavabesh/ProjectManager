@@ -3,7 +3,15 @@ import { db, generateOfflineAvatarSvg, generateUniqueWorkflowTrackingCode } from
 import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { createJwtToken, getServerHmacSecret, verifyJwtToken } from './jwt.js';
 import { isDeadlineExpired } from '../utils/formatters.js';
-import { triggerSmsForEvent, sendSmsViaProvider, appendSmsCancelFooter } from './sms.js';
+import {
+  triggerSmsForEvent,
+  sendSmsViaProvider,
+  appendSmsCancelFooter,
+  SmsSendResult,
+  evaluateGhasedakResponse,
+  fetchTextWithTimeout,
+  isAbortOrTimeoutError,
+} from './sms.js';
 import {
   dispatchWorkflowNotifications,
   registerNotificationClient,
@@ -537,16 +545,25 @@ apiRouter.post('/auth/mobile/send-otp', async (req: Request, res: Response) => {
   const appTitle = settingsMap.login_title?.trim() || 'سامانه شورا';
   const otpMessage = appendSmsCancelFooter(`کد تایید ورود به ${appTitle}: ${otpCode}\nمدت اعتبار: ۵ دقیقه`);
 
-  let sendResult: { success: boolean; providerResponse: string; simulated: boolean };
+  let sendResult: SmsSendResult;
   if (settingsMap.sms_enabled === 'false' || !(settingsMap.sms_api_key || '').trim()) {
     sendResult = {
       success: true,
       simulated: true,
+      timedOut: false,
       providerResponse: `ارسال آزمایشی کد تایید (درگاه پیامک فعال/پیکربندی نشده است — شماره: ${normalizedPhone})`,
     };
   } else {
     sendResult = await sendSmsViaProvider(normalizedPhone, otpMessage, settingsMap);
   }
+
+  const logStatus = sendResult.timedOut
+    ? 'TIMEOUT'
+    : sendResult.success
+    ? sendResult.simulated
+      ? 'SIMULATED'
+      : 'SENT'
+    : 'FAILED';
 
   try {
     db.prepare(`
@@ -558,15 +575,19 @@ apiRouter.post('/auth/mobile/send-otp', async (req: Request, res: Response) => {
       sendResult.simulated
         ? appendSmsCancelFooter(`کد تایید ورود به ${appTitle} (آزمایشی)`)
         : appendSmsCancelFooter(`کد تایید ورود به ${appTitle}`),
-      sendResult.success ? (sendResult.simulated ? 'SIMULATED' : 'SENT') : 'FAILED',
+      logStatus,
       sendResult.providerResponse || '',
       nowIso
     );
   } catch (e) {}
 
-  if (!sendResult.success && !sendResult.simulated) {
+  // در صورت Timeout (قطع ارتباط پس از ۲۰ ثانیه)، کد تایید همچنان معتبر نگه داشته می‌شود
+  // تا اگر پیامک با تأخیر از سمت مخابرات رسید، کاربر بتواند کد را وارد کند.
+  if (!sendResult.success && !sendResult.simulated && !sendResult.timedOut) {
     return res.status(502).json({
-      error: 'ارسال پیامک کد تایید ناموفق بود. لطفاً تنظیمات درگاه پیامک را بررسی کنید.',
+      error: sendResult.errorMessage
+        ? `ارسال پیامک کد تایید ناموفق بود: ${sendResult.errorMessage}`
+        : 'ارسال پیامک کد تایید ناموفق بود. لطفاً تنظیمات درگاه پیامک را بررسی کنید.',
     });
   }
 
@@ -575,6 +596,13 @@ apiRouter.post('/auth/mobile/send-otp', async (req: Request, res: Response) => {
     phone: normalizedPhone,
     expiresInSeconds: 300,
     simulated: Boolean(sendResult.simulated),
+    timedOut: Boolean(sendResult.timedOut),
+    ...(sendResult.timedOut
+      ? {
+          message:
+            'پاسخ درگاه پیامک با تأخیر مواجه شد (Timeout ۲۰ ثانیه)، اما کد تایید همچنان معتبر است؛ در صورت دریافت پیامک، آن را در کادر زیر وارد کنید.',
+        }
+      : {}),
     ...(sendResult.simulated ? { demoCode: otpCode } : {}),
   });
 });
@@ -7250,6 +7278,13 @@ apiRouter.post('/sms/send-test', async (req: Request, res: Response) => {
 
   // Log in sms_logs
   const logId = `sms-${randomUUID().substring(0, 8)}`;
+  const logStatus = result.timedOut
+    ? 'TIMEOUT'
+    : result.success
+    ? result.simulated
+      ? 'SIMULATED'
+      : 'SENT'
+    : 'FAILED';
   db.prepare(`
     INSERT INTO sms_logs (id, ruleId, recipientPhone, recipientName, message, eventType, status, providerResponse, sentAt)
     VALUES (?, NULL, ?, ?, ?, 'TEST_SMS', ?, ?, ?)
@@ -7258,7 +7293,7 @@ apiRouter.post('/sms/send-test', async (req: Request, res: Response) => {
     cleanPhone,
     currentUser.name,
     testMsg,
-    result.success ? (result.simulated ? 'SIMULATED' : 'SENT') : 'FAILED',
+    logStatus,
     result.providerResponse,
     new Date().toISOString()
   );
@@ -7266,6 +7301,11 @@ apiRouter.post('/sms/send-test', async (req: Request, res: Response) => {
   res.json({
     success: result.success,
     simulated: result.simulated,
+    timedOut: Boolean(result.timedOut),
+    messageId: result.messageId || null,
+    cost: result.cost ?? null,
+    statusCode: result.statusCode ?? null,
+    errorMessage: result.errorMessage || null,
     message: result.providerResponse,
   });
 });
@@ -7286,6 +7326,12 @@ apiRouter.post('/sms/test-direct', async (req: Request, res: Response) => {
   const currentUser = getCurrentUser(req);
   if (!currentUser) {
     return res.status(401).json({ error: 'ابتدا وارد سامانه شوید.' });
+  }
+  if (
+    currentUser.role !== 'ADMIN' &&
+    !hasPermission(currentUser, ['settings.view', 'settings.edit', 'sms.rules.view', 'sms.rules.create', 'sms.rules.edit'])
+  ) {
+    return res.status(403).json({ error: 'دسترسی غیرمجاز برای تست مستقیم وب‌سرویس پیامک.' });
   }
 
   const { provider, apiKey, senderNumber, phone, message, method } = req.body;
@@ -7332,19 +7378,20 @@ apiRouter.post('/sms/test-direct', async (req: Request, res: Response) => {
           }
 
           const startSimple = Date.now();
-          const resSimple = await fetch('https://api.ghasedaksms.com/v2/sms/send/simple', {
-            method: 'POST',
-            headers: {
-              'apikey': cleanKey,
-              'Content-Type': 'application/x-www-form-urlencoded',
-              'cache-control': 'no-cache',
-            },
-            body: new URLSearchParams(paramsSimple).toString(),
-          });
+          const { res: resSimple, rawText: textSimple } = await fetchTextWithTimeout(
+            'https://api.ghasedaksms.com/v2/sms/send/simple',
+            {
+              method: 'POST',
+              headers: {
+                'apikey': cleanKey,
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'cache-control': 'no-cache',
+              },
+              body: new URLSearchParams(paramsSimple).toString(),
+            }
+          );
           const timeSimple = Date.now() - startSimple;
-          const textSimple = await resSimple.text();
-          let jsonSimple = null;
-          try { jsonSimple = JSON.parse(textSimple); } catch (e) {}
+          const evalSimple = evaluateGhasedakResponse(resSimple.ok, resSimple.status, textSimple);
 
           results.push({
             endpoint: 'https://api.ghasedaksms.com/v2/sms/send/simple',
@@ -7358,14 +7405,26 @@ apiRouter.post('/sms/test-direct', async (req: Request, res: Response) => {
               'cache-control': 'no-cache',
             },
             payloadSent: paramsSimple,
-            responseBody: jsonSimple || textSimple,
-            isSuccess: resSimple.ok && (jsonSimple?.result?.code === 200 || jsonSimple?.result?.code === 201 || jsonSimple?.code === 200 || jsonSimple?.isSuccess === true),
+            responseBody: evalSimple.data || textSimple,
+            isSuccess: evalSimple.success,
+            timedOut: false,
+            statusCodeNum: evalSimple.statusCodeNum,
+            messageId: evalSimple.messageId,
+            cost: evalSimple.cost,
+            hasExplicitError: evalSimple.hasExplicitError,
+            hasExplicitSuccess: evalSimple.hasExplicitSuccess,
+            errorMessage: evalSimple.errorMessage,
           });
         } catch (err: any) {
+          const timedOut = isAbortOrTimeoutError(err);
           results.push({
             endpoint: 'https://api.ghasedaksms.com/v2/sms/send/simple',
             name: '۱. ارسال تکی به یک نفر (send/simple)',
-            error: err.message,
+            isSuccess: false,
+            timedOut,
+            error: timedOut
+              ? 'اتصال به سرور قاصدک پس از ۲۰ ثانیه قطع شد (Timeout)'
+              : err.message,
           });
         }
       }
@@ -7383,19 +7442,20 @@ apiRouter.post('/sms/test-direct', async (req: Request, res: Response) => {
           }
 
           const startB2 = Date.now();
-          const resB2 = await fetch('https://api.ghasedaksms.com/v2/sms/send/bulk2', {
-            method: 'POST',
-            headers: {
-              'apikey': cleanKey,
-              'Content-Type': 'application/x-www-form-urlencoded',
-              'cache-control': 'no-cache',
-            },
-            body: new URLSearchParams(paramsBulk2).toString(),
-          });
+          const { res: resB2, rawText: textB2 } = await fetchTextWithTimeout(
+            'https://api.ghasedaksms.com/v2/sms/send/bulk2',
+            {
+              method: 'POST',
+              headers: {
+                'apikey': cleanKey,
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'cache-control': 'no-cache',
+              },
+              body: new URLSearchParams(paramsBulk2).toString(),
+            }
+          );
           const timeB2 = Date.now() - startB2;
-          const textB2 = await resB2.text();
-          let jsonB2 = null;
-          try { jsonB2 = JSON.parse(textB2); } catch (e) {}
+          const evalB2 = evaluateGhasedakResponse(resB2.ok, resB2.status, textB2);
 
           results.push({
             endpoint: 'https://api.ghasedaksms.com/v2/sms/send/bulk2',
@@ -7409,14 +7469,26 @@ apiRouter.post('/sms/test-direct', async (req: Request, res: Response) => {
               'cache-control': 'no-cache',
             },
             payloadSent: paramsBulk2,
-            responseBody: jsonB2 || textB2,
-            isSuccess: resB2.ok && (jsonB2?.result?.code === 200 || jsonB2?.result?.code === 201 || jsonB2?.code === 200 || jsonB2?.isSuccess === true),
+            responseBody: evalB2.data || textB2,
+            isSuccess: evalB2.success,
+            timedOut: false,
+            statusCodeNum: evalB2.statusCodeNum,
+            messageId: evalB2.messageId,
+            cost: evalB2.cost,
+            hasExplicitError: evalB2.hasExplicitError,
+            hasExplicitSuccess: evalB2.hasExplicitSuccess,
+            errorMessage: evalB2.errorMessage,
           });
         } catch (err: any) {
+          const timedOut = isAbortOrTimeoutError(err);
           results.push({
             endpoint: 'https://api.ghasedaksms.com/v2/sms/send/bulk2',
             name: '۲. ارسال گروهی (send/bulk2)',
-            error: err.message,
+            isSuccess: false,
+            timedOut,
+            error: timedOut
+              ? 'اتصال به سرور قاصدک پس از ۲۰ ثانیه قطع شد (Timeout)'
+              : err.message,
           });
         }
       }

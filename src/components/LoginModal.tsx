@@ -48,6 +48,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onSuccess }) => {
   const [otpLoading, setOtpLoading] = useState(false);
   const [otpError, setOtpError] = useState('');
   const [otpInfo, setOtpInfo] = useState('');
+  const [otpTimedOut, setOtpTimedOut] = useState(false);
 
   // Forgot password form state
   const [forgotUsername, setForgotUsername] = useState('');
@@ -165,15 +166,20 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onSuccess }) => {
     setOtpLoading(true);
     setOtpError('');
     setOtpInfo('');
+    setOtpTimedOut(false);
     try {
       const res = await api.sendMobileOtp(mobilePhone.trim());
       setMobilePhone(res.phone || mobilePhone.trim());
       setOtpStep('otp');
       setOtpCooldown(60);
       setSimulatedDemoCode(res.simulated && res.demoCode ? res.demoCode : null);
+      setOtpTimedOut(Boolean(res.timedOut));
       setOtpInfo(
         res.simulated
           ? 'درگاه پیامک در حالت آزمایشی است؛ کد تایید در کادر زیر نمایش داده شده است.'
+          : res.timedOut
+          ? res.message ||
+            'پاسخ درگاه پیامک بیش از ۲۰ ثانیه طول کشید (Timeout)، اما کد تایید همچنان معتبر است؛ در صورت دریافت پیامک، آن را وارد کنید.'
           : res.message || `کد تایید به شماره ${res.phone} پیامک شد.`
       );
     } catch (err: any) {
@@ -435,8 +441,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onSuccess }) => {
                 )}
 
                 {otpInfo && (
-                  <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <div
+                    className={`p-3.5 rounded-xl text-xs flex items-center gap-2.5 border ${
+                      otpTimedOut
+                        ? 'bg-amber-50 border-amber-200 text-amber-900'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    }`}
+                  >
+                    {otpTimedOut ? (
+                      <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    )}
                     <span>{otpInfo}</span>
                   </div>
                 )}
@@ -495,6 +511,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ onSuccess }) => {
                           setSimulatedDemoCode(null);
                           setOtpError('');
                           setOtpInfo('');
+                          setOtpTimedOut(false);
                         }}
                         className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 cursor-pointer"
                       >

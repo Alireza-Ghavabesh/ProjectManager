@@ -703,7 +703,7 @@ export interface SmsLog {
   message: string;
   event: string;
   eventType?: string;
-  status: 'SENT' | 'FAILED' | 'SIMULATED';
+  status: 'SENT' | 'FAILED' | 'SIMULATED' | 'TIMEOUT';
   providerResponse?: string;
   error?: string;
   createdAt: string;

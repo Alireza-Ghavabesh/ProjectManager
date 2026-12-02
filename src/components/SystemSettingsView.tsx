@@ -88,7 +88,14 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
   const [testPhone, setTestPhone] = useState('');
   const [testMessage, setTestMessage] = useState('پیامک آزمایشی از سامانه شورای تولید و ارزیابی.');
   const [testSending, setTestSending] = useState(false);
-  const [testResult, setTestResult] = useState<{ success: boolean; message: string; simulated?: boolean } | null>(null);
+  const [testResult, setTestResult] = useState<{
+    success: boolean;
+    message: string;
+    simulated?: boolean;
+    timedOut?: boolean;
+    messageId?: string | null;
+    cost?: number | null;
+  } | null>(null);
 
   // Logo upload state
   const [logoUploading, setLogoUploading] = useState(false);
@@ -282,9 +289,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
     try {
       const res = await api.sendTestSms(testPhone.trim(), testMessage.trim());
       setTestResult({
-        success: true,
+        success: Boolean(res.success),
         message: res.message,
         simulated: res.simulated,
+        timedOut: Boolean(res.timedOut),
+        messageId: res.messageId,
+        cost: res.cost,
       });
       // Refresh logs
       const updatedLogs = await api.getSmsLogs();
@@ -1224,23 +1234,33 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
 
               {testResult && (
                 <div
-                  className={`p-3 rounded-xl text-xs flex items-center gap-2 ${
-                    testResult.success
+                  className={`p-3 rounded-xl text-xs flex items-start gap-2 ${
+                    testResult.timedOut
+                      ? 'bg-amber-50 text-amber-900 border border-amber-200'
+                      : testResult.success
                       ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                       : 'bg-rose-50 text-rose-800 border border-rose-200'
                   }`}
                 >
                   {testResult.success ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                   ) : (
-                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <AlertCircle className={`w-4 h-4 shrink-0 mt-0.5 ${testResult.timedOut ? 'text-amber-600' : 'text-rose-600'}`} />
                   )}
-                  <span>
-                    {testResult.message}{' '}
-                    {testResult.simulated && (
-                      <strong className="text-amber-800 font-bold">(حالت شبیه‌سازی - به علت عدم ورود API Key واقعی)</strong>
+                  <div className="space-y-1">
+                    <div>
+                      {testResult.message}{' '}
+                      {testResult.simulated && (
+                        <strong className="text-amber-800 font-bold">(حالت شبیه‌سازی - به علت عدم ورود API Key واقعی)</strong>
+                      )}
+                    </div>
+                    {(testResult.messageId || (typeof testResult.cost === 'number')) && (
+                      <div className="text-[11px] opacity-85 flex items-center gap-3 font-mono" dir="ltr">
+                        {testResult.messageId && <span>messageId: {testResult.messageId}</span>}
+                        {typeof testResult.cost === 'number' && <span>cost: {testResult.cost}</span>}
+                      </div>
                     )}
-                  </span>
+                  </div>
                 </div>
               )}
             </div>
@@ -1444,8 +1464,13 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({ currentU
                               شبیه‌سازی
                             </span>
                           )}
+                          {log.status === 'TIMEOUT' && (
+                            <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 text-[10px] font-bold" title={log.providerResponse || log.error || ''}>
+                              تایم‌اوت (۲۰ ثانیه)
+                            </span>
+                          )}
                           {log.status === 'FAILED' && (
-                            <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10px] font-bold" title={log.error || ''}>
+                            <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10px] font-bold" title={log.providerResponse || log.error || ''}>
                               ناموفق
                             </span>
                           )}

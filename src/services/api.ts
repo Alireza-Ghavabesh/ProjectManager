@@ -64,6 +64,7 @@ class ApiService {
     phone: string;
     expiresInSeconds: number;
     simulated?: boolean;
+    timedOut?: boolean;
     demoCode?: string;
     message?: string;
   }> {
@@ -1272,7 +1273,19 @@ class ApiService {
     return data;
   }
 
-  async sendTestSms(phone: string, message?: string): Promise<{ success: boolean; simulated: boolean; message: string }> {
+  async sendTestSms(
+    phone: string,
+    message?: string
+  ): Promise<{
+    success: boolean;
+    simulated: boolean;
+    timedOut?: boolean;
+    messageId?: string | null;
+    cost?: number | null;
+    statusCode?: number | null;
+    errorMessage?: string | null;
+    message: string;
+  }> {
     const res = await fetch('/api/sms/send-test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...this.getAuthHeader() },

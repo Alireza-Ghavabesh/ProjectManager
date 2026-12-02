@@ -31,12 +31,225 @@ export function appendSmsCancelFooter(message: string): string {
   return `${trimmed}\nلغو۱۱`;
 }
 
+export const SMS_TIMEOUT_MS = 20_000;
+
+export interface SmsSendResult {
+  success: boolean;
+  providerResponse: string;
+  simulated: boolean;
+  timedOut?: boolean;
+  messageId?: string | null;
+  statusCode?: number | null;
+  cost?: number | null;
+  errorMessage?: string | null;
+}
+
+export interface GhasedakEvaluationResult {
+  success: boolean;
+  httpStatus: number;
+  statusCodeNum: number | null;
+  messageId: string | null;
+  cost: number | null;
+  hasExplicitError: boolean;
+  hasExplicitSuccess: boolean;
+  errorMessage: string | null;
+  rawText: string;
+  data: any;
+}
+
+export function isAbortOrTimeoutError(err: unknown): boolean {
+  if (!err) return false;
+  if (typeof err === 'object') {
+    const anyErr = err as any;
+    if (anyErr.name === 'AbortError' || anyErr.name === 'TimeoutError' || anyErr.isTimeout === true) return true;
+    if (anyErr.cause && isAbortOrTimeoutError(anyErr.cause)) return true;
+    if (typeof anyErr.message === 'string' && /abort|timeout|timed out|SMS_REQUEST_TIMEOUT/i.test(anyErr.message)) {
+      return true;
+    }
+  }
+  if (typeof err === 'string' && /abort|timeout|timed out|SMS_REQUEST_TIMEOUT/i.test(err)) {
+    return true;
+  }
+  return false;
+}
+
+export async function fetchTextWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs: number = SMS_TIMEOUT_MS
+): Promise<{ res: Response; rawText: string }> {
+  const controller = new AbortController();
+  let didTimeout = false;
+  const timeoutId = setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    const res = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+    });
+    const rawText = await res.text();
+    return { res, rawText };
+  } catch (err: any) {
+    if (didTimeout || isAbortOrTimeoutError(err)) {
+      const timeoutErr: any = new Error(
+        `اتصال به درگاه پیامک پس از ${Math.round(timeoutMs / 1000)} ثانیه قطع شد (Timeout)`
+      );
+      timeoutErr.name = 'AbortError';
+      timeoutErr.isTimeout = true;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function toNumericStatusCode(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (/^-?\d+$/.test(trimmed)) return Number(trimmed);
+  }
+  return null;
+}
+
+function pickValidMessageId(val: unknown): string | null {
+  if (val === null || val === undefined || typeof val === 'boolean' || typeof val === 'object') {
+    return null;
+  }
+  const str = String(val).trim();
+  if (!str || str === '0') return null;
+  return str;
+}
+
+export function evaluateGhasedakResponse(
+  resOk: boolean,
+  httpStatus: number,
+  rawText: string,
+  parsedData?: any
+): GhasedakEvaluationResult {
+  let data: any = parsedData;
+  if (data === undefined) {
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
+  }
+  const jsonObj = data && typeof data === 'object' ? data : null;
+  const resultObj = jsonObj?.result && typeof jsonObj.result === 'object' ? jsonObj.result : null;
+
+  // ۱. استخراج فیلدهای کلیدی از جیسون پاسخ
+  const statusCodeNum: number | null =
+    toNumericStatusCode(resultObj?.code) ??
+    toNumericStatusCode(jsonObj?.statusCode) ??
+    (typeof jsonObj?.status === 'number' && Number.isFinite(jsonObj.status)
+      ? jsonObj.status
+      : typeof jsonObj?.status === 'string' && /^-?\d+$/.test(jsonObj.status.trim())
+      ? Number(jsonObj.status.trim())
+      : null);
+
+  let messageId: string | null = null;
+  if (jsonObj) {
+    if (Array.isArray(jsonObj.messageids)) {
+      messageId = pickValidMessageId(jsonObj.messageids[0]);
+    } else if (jsonObj.messageids !== undefined) {
+      messageId = pickValidMessageId(jsonObj.messageids);
+    }
+
+    if (!messageId && Array.isArray(jsonObj.items) && jsonObj.items.length > 0) {
+      const firstItem = jsonObj.items[0];
+      messageId = pickValidMessageId(
+        firstItem && typeof firstItem === 'object'
+          ? firstItem.messageId ?? firstItem.messageid
+          : firstItem
+      );
+    }
+
+    if (!messageId && jsonObj.data && typeof jsonObj.data === 'object') {
+      messageId = pickValidMessageId(jsonObj.data.messageId ?? jsonObj.data.messageid);
+    }
+
+    if (!messageId) {
+      messageId = pickValidMessageId(jsonObj.messageId ?? jsonObj.messageid);
+    }
+  }
+
+  const resultStr = typeof jsonObj?.result === 'string' ? jsonObj.result.trim().toLowerCase() : '';
+  const resultStatusStr = typeof resultObj?.status === 'string' ? resultObj.status.trim().toLowerCase() : '';
+  const resultMessageStr = typeof resultObj?.message === 'string' ? resultObj.message.trim().toLowerCase() : '';
+  const isSuccessFlag = typeof jsonObj?.isSuccess === 'boolean' ? jsonObj.isSuccess : undefined;
+
+  const cost =
+    typeof jsonObj?.cost === 'number' && Number.isFinite(jsonObj.cost)
+      ? jsonObj.cost
+      : null;
+
+  // ۲. شرط تشخیص خطای صریح (hasExplicitError)
+  const hasExplicitError = Boolean(
+    jsonObj &&
+      (resultStr === 'error' ||
+        resultStr === 'fail' ||
+        resultStr === 'failed' ||
+        isSuccessFlag === false ||
+        (statusCodeNum !== null && statusCodeNum !== 200))
+  );
+
+  // ۳. شرط تشخیص موفقیت (hasExplicitSuccess و تایید نهایی)
+  const hasHttp200NonEmptyBody = httpStatus === 200 && rawText.trim().length > 0 && !hasExplicitError;
+  const hasExplicitSuccess = Boolean(
+    statusCodeNum === 200 ||
+      isSuccessFlag === true ||
+      resultStr === 'success' ||
+      resultStr === 'ok' ||
+      resultStatusStr === 'success' ||
+      resultMessageStr === 'success' ||
+      Boolean(messageId) ||
+      hasHttp200NonEmptyBody
+  );
+
+  const success = Boolean(resOk && !hasExplicitError && hasExplicitSuccess);
+
+  // ۴. ساخت پیام خطا در صورت عدم موفقیت
+  let errorMessage: string | null = null;
+  if (!success) {
+    const rawErrorBase =
+      (typeof resultObj?.message === 'string' && resultObj.message.trim()) ||
+      (typeof jsonObj?.message === 'string' && jsonObj.message.trim()) ||
+      (typeof jsonObj?.error === 'string' && jsonObj.error.trim()) ||
+      (typeof jsonObj?.result === 'string' && jsonObj.result.trim()) ||
+      (jsonObj ? JSON.stringify(jsonObj) : rawText.trim() || 'پاسخ نامعتبر از سرور قاصدک');
+
+    const effectiveCode = statusCodeNum ?? (httpStatus > 0 ? httpStatus : null);
+    errorMessage =
+      effectiveCode !== null
+        ? `${rawErrorBase} (کد وضعیت: ${effectiveCode})`
+        : rawErrorBase;
+  }
+
+  return {
+    success,
+    httpStatus,
+    statusCodeNum,
+    messageId,
+    cost,
+    hasExplicitError,
+    hasExplicitSuccess,
+    errorMessage,
+    rawText,
+    data: jsonObj ?? (rawText || null),
+  };
+}
+
 // Send an SMS message through the configured provider
 export async function sendSmsViaProvider(
   phone: string,
   rawMessage: string,
   settings: Record<string, string>
-): Promise<{ success: boolean; providerResponse: string; simulated: boolean }> {
+): Promise<SmsSendResult> {
   const message = appendSmsCancelFooter(rawMessage);
   const provider = settings.sms_provider || 'kavenegar';
   const apiKey = (settings.sms_api_key || '').trim();
@@ -48,6 +261,7 @@ export async function sendSmsViaProvider(
     return {
       success: true,
       simulated: true,
+      timedOut: false,
       providerResponse: `ارسال شبیه‌سازی شده (کلید API پیامک تنظیم نشده است. گیرنده: ${phone})`,
     };
   }
@@ -61,16 +275,30 @@ export async function sendSmsViaProvider(
         message,
       });
 
-      const res = await fetch(url, {
+      const { res, rawText } = await fetchTextWithTimeout(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: params.toString(),
       });
-      const data = await res.json().catch(() => ({}));
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+      const retStatus = toNumericStatusCode(data?.return?.status);
+      const isSuccess = res.ok && (retStatus === null || retStatus === 200);
+      const errorMessage = !isSuccess
+        ? `${data?.return?.message || data?.message || rawText || 'خطا در ارسال کاوه‌نگار'} (کد وضعیت: ${retStatus ?? res.status})`
+        : null;
       return {
-        success: res.ok,
+        success: isSuccess,
         simulated: false,
-        providerResponse: JSON.stringify(data),
+        timedOut: false,
+        statusCode: retStatus ?? res.status,
+        messageId: pickValidMessageId(data?.entries?.[0]?.messageid),
+        errorMessage,
+        providerResponse: isSuccess ? (rawText || JSON.stringify(data || {})) : (errorMessage || rawText),
       };
     }
 
@@ -85,16 +313,18 @@ export async function sendSmsViaProvider(
         message,
       };
 
-      const res = await fetch(url, {
+      const { res, rawText } = await fetchTextWithTimeout(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      const data = await res.text();
       return {
         success: res.ok,
         simulated: false,
-        providerResponse: data,
+        timedOut: false,
+        statusCode: res.status,
+        errorMessage: !res.ok ? `${rawText || 'خطا در فراز اس‌ام‌اس'} (کد وضعیت: ${res.status})` : null,
+        providerResponse: rawText,
       };
     }
 
@@ -112,7 +342,7 @@ export async function sendSmsViaProvider(
         sendDateTime: null,
       };
 
-      const res = await fetch(url, {
+      const { res, rawText } = await fetchTextWithTimeout(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -122,13 +352,26 @@ export async function sendSmsViaProvider(
         body: JSON.stringify(bodyPayload),
       });
 
-      const data = await res.json().catch(() => ({}));
-      const isSuccess = res.ok && (data.status === 1 || data.status === '1' || data.isSuccess === true);
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        data = null;
+      }
+      const isSuccess = res.ok && (data?.status === 1 || data?.status === '1' || data?.isSuccess === true);
+      const errorMessage = !isSuccess
+        ? `${data?.message || rawText || 'خطا در SMS.ir'} (کد وضعیت: ${toNumericStatusCode(data?.status) ?? res.status})`
+        : null;
 
       return {
         success: isSuccess,
         simulated: false,
-        providerResponse: JSON.stringify(data),
+        timedOut: false,
+        statusCode: toNumericStatusCode(data?.status) ?? res.status,
+        messageId: pickValidMessageId(data?.data?.messageIds?.[0] ?? data?.data?.messageId),
+        cost: typeof data?.data?.cost === 'number' ? data.data.cost : null,
+        errorMessage,
+        providerResponse: isSuccess ? (rawText || JSON.stringify(data || {})) : (errorMessage || rawText),
       };
     }
 
@@ -137,69 +380,68 @@ export async function sendSmsViaProvider(
       const isBulk = cleanPhones.length > 1;
       const cleanSender = senderNumber ? senderNumber.trim() : '';
 
-      if (isBulk) {
-        // ۱. ارسال گروهی: api.ghasedaksms.com/v2/sms/send/bulk2
-        const bulkUrl = 'https://api.ghasedaksms.com/v2/sms/send/bulk2';
-        const bulkParams = new URLSearchParams({
-          message,
-          receptor: cleanPhones.join(','),
-        });
-        if (cleanSender && cleanSender !== '10008585' && cleanSender !== 'default') {
-          bulkParams.append('linenumber', cleanSender);
-          bulkParams.append('sender', cleanSender);
-        }
-
-        const res = await fetch(bulkUrl, {
-          method: 'POST',
-          headers: {
-            'apikey': apiKey,
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'cache-control': 'no-cache',
-          },
-          body: bulkParams.toString(),
-        });
-        const data = await res.json().catch(() => ({}));
-        const isSuccess = res.ok && (data.result?.code === 200 || data.result?.code === 201 || data.code === 200 || data.isSuccess === true);
-
-        return {
-          success: isSuccess,
-          simulated: false,
-          providerResponse: JSON.stringify(data),
-        };
-      } else {
-        // ۲. ارسال تکی به یک نفر: api.ghasedaksms.com/v2/sms/send/simple
-        const singleUrl = 'https://api.ghasedaksms.com/v2/sms/send/simple';
-        const singleParams = new URLSearchParams({
-          message,
-          receptor: cleanPhones[0] || phone.trim(),
-        });
-        if (cleanSender && cleanSender !== '10008585' && cleanSender !== 'default') {
-          singleParams.append('linenumber', cleanSender);
-          singleParams.append('sender', cleanSender);
-        }
-
-        const res = await fetch(singleUrl, {
-          method: 'POST',
-          headers: {
-            'apikey': apiKey,
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'cache-control': 'no-cache',
-          },
-          body: singleParams.toString(),
-        });
-        const data = await res.json().catch(() => ({}));
-        const isSuccess = res.ok && (data.result?.code === 200 || data.result?.code === 201 || data.code === 200 || data.isSuccess === true);
-
-        return {
-          success: isSuccess,
-          simulated: false,
-          providerResponse: JSON.stringify(data),
-        };
+      const targetUrl = isBulk
+        ? 'https://api.ghasedaksms.com/v2/sms/send/bulk2'
+        : 'https://api.ghasedaksms.com/v2/sms/send/simple';
+      const bodyParams = new URLSearchParams({
+        message,
+        receptor: isBulk ? cleanPhones.join(',') : (cleanPhones[0] || phone.trim()),
+      });
+      if (cleanSender && cleanSender !== '10008585' && cleanSender !== 'default') {
+        bodyParams.append('linenumber', cleanSender);
+        bodyParams.append('sender', cleanSender);
       }
+
+      const { res, rawText } = await fetchTextWithTimeout(targetUrl, {
+        method: 'POST',
+        headers: {
+          'apikey': apiKey,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          'cache-control': 'no-cache',
+        },
+        body: bodyParams.toString(),
+      });
+
+      const evalResult = evaluateGhasedakResponse(res.ok, res.status, rawText);
+
+      return {
+        success: evalResult.success,
+        simulated: false,
+        timedOut: false,
+        messageId: evalResult.messageId,
+        statusCode: evalResult.statusCodeNum ?? res.status,
+        cost: evalResult.cost,
+        errorMessage: evalResult.errorMessage,
+        providerResponse: evalResult.success
+          ? (rawText || JSON.stringify(evalResult.data || {}))
+          : (evalResult.errorMessage || rawText || `خطای HTTP ${res.status}`),
+      };
     }
 
     if (provider === 'custom' && apiUrl) {
-      const res = await fetch(apiUrl, {
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(apiUrl);
+      } catch {
+        return {
+          success: false,
+          simulated: false,
+          timedOut: false,
+          errorMessage: 'آدرس وب‌سرویس پیامک سفارشی نامعتبر است.',
+          providerResponse: 'آدرس وب‌سرویس پیامک سفارشی نامعتبر است.',
+        };
+      }
+      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+        return {
+          success: false,
+          simulated: false,
+          timedOut: false,
+          errorMessage: 'پروتکل وب‌سرویس پیامک سفارشی باید http یا https باشد.',
+          providerResponse: 'پروتکل وب‌سرویس پیامک سفارشی باید http یا https باشد.',
+        };
+      }
+
+      const { res, rawText } = await fetchTextWithTimeout(parsedUrl.toString(), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -211,11 +453,13 @@ export async function sendSmsViaProvider(
           message,
         }),
       });
-      const data = await res.text();
       return {
         success: res.ok,
         simulated: false,
-        providerResponse: data,
+        timedOut: false,
+        statusCode: res.status,
+        errorMessage: !res.ok ? `${rawText || 'خطا در درگاه سفارشی'} (کد وضعیت: ${res.status})` : null,
+        providerResponse: rawText,
       };
     }
 
@@ -223,13 +467,20 @@ export async function sendSmsViaProvider(
     return {
       success: true,
       simulated: true,
+      timedOut: false,
       providerResponse: `ارسال پیامک با موفقیت در صف درگاه ${provider} قرار گرفت.`,
     };
   } catch (err: any) {
+    const timedOut = isAbortOrTimeoutError(err);
+    const errMsg = timedOut
+      ? 'اتصال به سرور پیامک پس از ۲۰ ثانیه قطع شد (Timeout)'
+      : err?.message || 'خطا در ارتباط با سرور پیامک';
     return {
       success: false,
       simulated: false,
-      providerResponse: err.message || 'خطا در ارتباط با سرور پیامک',
+      timedOut,
+      errorMessage: errMsg,
+      providerResponse: errMsg,
     };
   }
 }
@@ -404,7 +655,13 @@ export async function triggerSmsForEvent(params: TriggerEventParams): Promise<{ 
       const sendResult = await sendSmsViaProvider(phone, finalMessage, settings);
 
       const logId = `sms-${randomUUID().substring(0, 8)}`;
-      const status = sendResult.success ? (sendResult.simulated ? 'SIMULATED' : 'SENT') : 'FAILED';
+      const status = sendResult.timedOut
+        ? 'TIMEOUT'
+        : sendResult.success
+        ? sendResult.simulated
+          ? 'SIMULATED'
+          : 'SENT'
+        : 'FAILED';
 
       db.prepare(`
         INSERT INTO sms_logs (id, ruleId, recipientPhone, recipientName, message, eventType, status, providerResponse, sentAt)

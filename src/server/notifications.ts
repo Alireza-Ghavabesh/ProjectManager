@@ -550,7 +550,13 @@ export async function dispatchWorkflowNotifications(params: DispatchWorkflowNoti
           );
           const sendResult = await sendSmsViaProvider(phone, smsText, smsSettings);
           const logId = `sms-${randomUUID().substring(0, 8)}`;
-          const logStatus = sendResult.success ? (sendResult.simulated ? 'SIMULATED' : 'SENT') : 'FAILED';
+          const logStatus = sendResult.timedOut
+            ? 'TIMEOUT'
+            : sendResult.success
+            ? sendResult.simulated
+              ? 'SIMULATED'
+              : 'SENT'
+            : 'FAILED';
           insertSmsLogStmt.run(
             logId,
             `wf-rule:${rule.id}`,

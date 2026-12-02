@@ -66,6 +66,58 @@ console.log(`📱 گیرنده: ${phone}`);
 console.log(`🔢 خط فرستنده: ${sender || '(خط پیش‌فرض)'}`);
 console.log('------------------------------------------------------\n');
 
+function evaluateGhasedakLocal(resOk, httpStatus, rawText) {
+  let data = null;
+  try { data = rawText ? JSON.parse(rawText) : null; } catch {}
+  const jsonObj = data && typeof data === 'object' ? data : null;
+  const resultObj = jsonObj?.result && typeof jsonObj.result === 'object' ? jsonObj.result : null;
+  const toNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : (typeof v === 'string' && /^-?\d+$/.test(v.trim()) ? Number(v.trim()) : null));
+  const pickId = (v) => {
+    if (v === null || v === undefined || typeof v === 'boolean' || typeof v === 'object') return null;
+    const s = String(v).trim();
+    return s && s !== '0' ? s : null;
+  };
+  const statusCodeNum = toNum(resultObj?.code) ?? toNum(jsonObj?.statusCode) ?? toNum(jsonObj?.status);
+  let messageId = null;
+  if (jsonObj) {
+    messageId = Array.isArray(jsonObj.messageids) ? pickId(jsonObj.messageids[0]) : pickId(jsonObj.messageids);
+    if (!messageId && Array.isArray(jsonObj.items) && jsonObj.items.length > 0) {
+      const first = jsonObj.items[0];
+      messageId = pickId(first && typeof first === 'object' ? (first.messageId ?? first.messageid) : first);
+    }
+    if (!messageId && jsonObj.data && typeof jsonObj.data === 'object') {
+      messageId = pickId(jsonObj.data.messageId ?? jsonObj.data.messageid);
+    }
+    if (!messageId) messageId = pickId(jsonObj.messageId ?? jsonObj.messageid);
+  }
+  const resultStr = typeof jsonObj?.result === 'string' ? jsonObj.result.trim().toLowerCase() : '';
+  const resultStatusStr = typeof resultObj?.status === 'string' ? resultObj.status.trim().toLowerCase() : '';
+  const resultMessageStr = typeof resultObj?.message === 'string' ? resultObj.message.trim().toLowerCase() : '';
+  const isSuccessFlag = typeof jsonObj?.isSuccess === 'boolean' ? jsonObj.isSuccess : undefined;
+  const cost = typeof jsonObj?.cost === 'number' && Number.isFinite(jsonObj.cost) ? jsonObj.cost : null;
+  const hasExplicitError = Boolean(jsonObj && (['error', 'fail', 'failed'].includes(resultStr) || isSuccessFlag === false || (statusCodeNum !== null && statusCodeNum !== 200)));
+  const hasExplicitSuccess = Boolean(
+    statusCodeNum === 200 || isSuccessFlag === true || resultStr === 'success' || resultStr === 'ok' ||
+    resultStatusStr === 'success' || resultMessageStr === 'success' || Boolean(messageId) ||
+    (httpStatus === 200 && rawText.trim().length > 0 && !hasExplicitError)
+  );
+  const success = Boolean(resOk && !hasExplicitError && hasExplicitSuccess);
+  const errorBase = resultObj?.message || jsonObj?.message || jsonObj?.error || (typeof jsonObj?.result === 'string' ? jsonObj.result : '') || rawText;
+  return { success, statusCodeNum, messageId, cost, hasExplicitError, hasExplicitSuccess, errorMessage: success ? null : `${errorBase} (کد وضعیت: ${statusCodeNum ?? httpStatus})` };
+}
+
+async function fetchWith20sTimeout(url, options) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    const text = await res.text();
+    return { res, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // تست ۱: ارسال تکی به یک نفر (send/simple)
 console.log('⏳ ۱. 🎯 در حال تست ارسال تکی به یک نفر: https://api.ghasedaksms.com/v2/sms/send/simple ...');
 try {
@@ -78,7 +130,7 @@ try {
     params1.append('sender', sender);
   }
 
-  const res1 = await fetch('https://api.ghasedaksms.com/v2/sms/send/simple', {
+  const { res: res1, text: text1 } = await fetchWith20sTimeout('https://api.ghasedaksms.com/v2/sms/send/simple', {
     method: 'POST',
     headers: {
       'apikey': apiKey,
@@ -87,12 +139,13 @@ try {
     },
     body: params1.toString(),
   });
-  const text1 = await res1.text();
+  const eval1 = evaluateGhasedakLocal(res1.ok, res1.status, text1);
   console.log(`📊 کد HTTP روش send/simple: ${res1.status} ${res1.statusText}`);
+  console.log('نتیجه تحلیل:', eval1);
   console.log('پاسخ سرور قاصدک:');
   console.log(text1);
 } catch (err) {
-  console.error('❌ خطای ارتباط با send/simple:', err.message);
+  console.error(err.name === 'AbortError' ? '⏱️ Timeout پس از ۲۰ ثانیه (timedOut)' : '❌ خطای ارتباط با send/simple:', err.message);
 }
 
 // تست ۲: ارسال گروهی (send/bulk2)
@@ -107,7 +160,7 @@ try {
     params2.append('sender', sender);
   }
 
-  const res2 = await fetch('https://api.ghasedaksms.com/v2/sms/send/bulk2', {
+  const { res: res2, text: text2 } = await fetchWith20sTimeout('https://api.ghasedaksms.com/v2/sms/send/bulk2', {
     method: 'POST',
     headers: {
       'apikey': apiKey,
@@ -116,12 +169,13 @@ try {
     },
     body: params2.toString(),
   });
-  const text2 = await res2.text();
+  const eval2 = evaluateGhasedakLocal(res2.ok, res2.status, text2);
   console.log(`📊 کد HTTP روش send/bulk2: ${res2.status} ${res2.statusText}`);
+  console.log('نتیجه تحلیل:', eval2);
   console.log('پاسخ سرور قاصدک:');
   console.log(text2);
 } catch (err) {
-  console.error('❌ خطای ارتباط با send/bulk2:', err.message);
+  console.error(err.name === 'AbortError' ? '⏱️ Timeout پس از ۲۰ ثانیه (timedOut)' : '❌ خطای ارتباط با send/bulk2:', err.message);
 }
 
 console.log('\n======================================================');
