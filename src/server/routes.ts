@@ -1,5 +1,12 @@
 import express, { Request, Response } from 'express';
-import { db, generateOfflineAvatarSvg, generateUniqueWorkflowTrackingCode } from './db.js';
+import {
+  db,
+  generateOfflineAvatarSvg,
+  generateUniqueWorkflowTrackingCode,
+  syncCustomFormPermission,
+  deleteCustomFormPermission,
+  FORM_ACCESS_PERMISSION_PREFIX,
+} from './db.js';
 import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { createJwtToken, getServerHmacSecret, verifyJwtToken } from './jwt.js';
 import { isDeadlineExpired } from '../utils/formatters.js';
@@ -219,6 +226,72 @@ function hasPermission(user: any, permissionCode: string | string[]): boolean {
     return permissionCode.some((c) => checkSingle(c));
   }
   return checkSingle(permissionCode);
+}
+
+function getUserSpecificFormIds(user: any): string[] {
+  if (!user || !Array.isArray(user.permissions)) return [];
+  const ids: string[] = [];
+  for (const code of user.permissions) {
+    if (typeof code === 'string' && code.startsWith(FORM_ACCESS_PERMISSION_PREFIX)) {
+      const fid = code.slice(FORM_ACCESS_PERMISSION_PREFIX.length).trim();
+      if (fid) ids.push(fid);
+    }
+  }
+  return ids;
+}
+
+function hasAnySpecificFormPerm(user: any): boolean {
+  return getUserSpecificFormIds(user).length > 0;
+}
+
+// Returns null when unrestricted (ADMIN or forms.view_all / forms.manage / project_list.view, or no specific form filter applied);
+// returns a Set<string> of allowed form IDs when user has one or more `form_access.<formId>` grants.
+function getUserAllowedFormIds(user: any): Set<string> | null {
+  if (!user) return new Set<string>();
+  if (
+    user.role === 'ADMIN' ||
+    hasPermission(user, ['forms.view_all', 'forms.manage', 'project_list.view'])
+  ) {
+    return null;
+  }
+  const specificIds = getUserSpecificFormIds(user);
+  if (specificIds.length > 0) {
+    return new Set(specificIds);
+  }
+  return null;
+}
+
+function canAccessFormsWorkspace(user: any): boolean {
+  if (!user) return false;
+  return (
+    hasPermission(user, [
+      'forms.view',
+      'forms.submit',
+      'forms.create',
+      'forms.manage',
+      'forms.view_all',
+      'forms.edit',
+      'forms.delete',
+    ]) || hasAnySpecificFormPerm(user)
+  );
+}
+
+function hasFormCartableOnlyMode(user: any): boolean {
+  if (!user || user.role === 'ADMIN') return false;
+  return (
+    hasPermission(user, 'forms.cartable_approve') &&
+    !hasPermission(user, [
+      'projects.view',
+      'projects.cartable.view',
+      'projects.create',
+      'projects.edit',
+      'projects.delete',
+      'workflow.forward',
+      'voting.cast',
+      'voting.confidential.view_all',
+      'project_list.view',
+    ])
+  );
 }
 
 // Majority calculator helper
@@ -703,16 +776,17 @@ apiRouter.post('/auth/mobile/verify-otp', (req: Request, res: Response) => {
         VALUES (?, ?, ?, ?, 'COUNCIL', NULL, ?, ?, ?)
       `).run(newId, baseUsername, randomPassword, cleanName, avatar, normalizedPhone, createdAt);
 
-      const insertPerm = db.prepare(
-        'INSERT OR IGNORE INTO user_permissions (userId, permissionCode) VALUES (?, ?)'
-      );
-      insertPerm.run(newId, 'projects');
-      insertPerm.run(newId, 'projects.cartable.view');
-      insertPerm.run(newId, 'forms');
-      insertPerm.run(newId, 'forms.view');
-      insertPerm.run(newId, 'forms.submit');
-
-      assignDefaultGroupsToUser(newId);
+      const assignedGroups = assignDefaultGroupsToUser(newId);
+      // Do NOT auto-grant forms/form-builder permissions on signup.
+      // Permissions come strictly from the configured default group(s);
+      // only fall back to empty personal cartable if no default group is configured.
+      if (assignedGroups.length === 0) {
+        const insertPerm = db.prepare(
+          'INSERT OR IGNORE INTO user_permissions (userId, permissionCode) VALUES (?, ?)'
+        );
+        insertPerm.run(newId, 'projects');
+        insertPerm.run(newId, 'projects.cartable.view');
+      }
     });
     createTx();
 
@@ -1014,15 +1088,15 @@ apiRouter.post('/users', (req: Request, res: Response) => {
         createdAt
       );
 
-      // Default cartable visibility for every newly created user (scoped only to their own cartable turn)
-      if (effectiveRole !== 'ADMIN') {
+      // Auto-assign configured default user groups from system settings
+      const assignedGroups = assignDefaultGroupsToUser(id);
+
+      // Only add baseline personal cartable fallback when user has neither default groups nor a primary position
+      if (effectiveRole !== 'ADMIN' && assignedGroups.length === 0 && !positionId) {
         const insertPerm = db.prepare('INSERT OR IGNORE INTO user_permissions (userId, permissionCode) VALUES (?, ?)');
         insertPerm.run(id, 'projects');
         insertPerm.run(id, 'projects.cartable.view');
       }
-
-      // Auto-assign configured default user groups from system settings
-      assignDefaultGroupsToUser(id);
     });
     tx();
 
@@ -2523,8 +2597,14 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
     };
   });
 
+  const trackingAllowedFormIds = getUserAllowedFormIds(currentUser);
   items = items.filter((it) => {
     if (it.recordKind === 'FORM') {
+      if (trackingAllowedFormIds !== null) {
+        return Boolean(
+          it.isMyWorkflowTurn || (it.formId && trackingAllowedFormIds.has(it.formId))
+        );
+      }
       return canViewAllForms || Boolean(it.isMyWorkflowTurn) || (canViewForms && Boolean(it._hasParticipated));
     }
     return canViewAllProjects || Boolean(it.isMyWorkflowTurn);
@@ -2826,8 +2906,15 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
     !isCreatorRevisionState && activeStepConfig?.assigneeMode === 'CREATOR' && isCreatorUser
   );
 
+  const hasFormCartableApproveTurn = Boolean(
+    project.recordKind === 'FORM' &&
+      hasPermission(currentUser, 'forms.cartable_approve') &&
+      isUserActiveWorkflowStepAssignee(project, currentUser).isAssignee
+  );
+
   if (
     !hasPermission(currentUser, 'workflow.forward') &&
+    !hasFormCartableApproveTurn &&
     !(isCreatorRevisionState && isCreatorUser) &&
     !isCreatorAssignedStepTurn
   ) {
@@ -5490,14 +5577,25 @@ apiRouter.get('/projects', (req: Request, res: Response) => {
   }
 
   const canCastVote = hasPermission(currentUser, 'voting.cast');
+  const formCartableOnly = hasFormCartableOnlyMode(currentUser);
   const cartableOnly = result.filter((p) => {
+    if (formCartableOnly) {
+      return p.recordKind === 'FORM' && Boolean(p.isMyWorkflowTurn);
+    }
     if (p.isMyWorkflowTurn) return true;
     if (!p.hasWorkflow && p.recordKind !== 'FORM' && (canCastVote || p.hasVoted)) return true;
     return false;
   });
   const hasScopedCartableAccess =
-    hasPermission(currentUser, ['projects.view', 'projects.cartable.view', 'workflow.forward', 'voting.cast', 'forms.view', 'forms.submit']) ||
-    cartableOnly.length > 0;
+    hasPermission(currentUser, [
+      'projects.view',
+      'projects.cartable.view',
+      'workflow.forward',
+      'voting.cast',
+      'forms.view',
+      'forms.submit',
+      'forms.cartable_approve',
+    ]) || cartableOnly.length > 0;
   return res.json({
     projects: cartableOnly,
     scope: 'cartable',
@@ -5533,13 +5631,20 @@ apiRouter.get('/projects/:id', (req: Request, res: Response) => {
     db.prepare('SELECT id FROM user_notifications WHERE userId = ? AND projectId = ? LIMIT 1').get(currentUser.id, id)
   );
   const isFormRow = projectRow.recordKind === 'FORM';
-  const canAccess =
-    currentUser.role === 'ADMIN' ||
-    hasPermission(currentUser, ['project_list.view', 'projects.view']) ||
-    (isFormRow && hasPermission(currentUser, ['forms.view_all', 'forms.edit'])) ||
-    enriched.isMyWorkflowTurn ||
-    projectRow.createdById === currentUser.id ||
-    hasNotifAccess;
+  const formCartableOnly = hasFormCartableOnlyMode(currentUser);
+  const allowedFormIds = isFormRow ? getUserAllowedFormIds(currentUser) : null;
+  const hasSpecificFormView = Boolean(
+    isFormRow && allowedFormIds && projectRow.formId && allowedFormIds.has(projectRow.formId)
+  );
+  const canAccess = formCartableOnly
+    ? Boolean(isFormRow && enriched.isMyWorkflowTurn)
+    : currentUser.role === 'ADMIN' ||
+      hasPermission(currentUser, ['project_list.view', 'projects.view']) ||
+      (isFormRow && hasPermission(currentUser, ['forms.view_all', 'forms.edit'])) ||
+      hasSpecificFormView ||
+      enriched.isMyWorkflowTurn ||
+      projectRow.createdById === currentUser.id ||
+      hasNotifAccess;
 
   if (!canAccess) {
     return res.status(403).json({ error: 'شما مجوز مشاهده این پرونده را ندارید.' });
@@ -7763,14 +7868,15 @@ function validateFormSubmissionRequirements(
 // List custom form definitions
 apiRouter.get('/forms', (req: Request, res: Response) => {
   const currentUser = getCurrentUser(req);
-  if (
-    !currentUser ||
-    !hasPermission(currentUser, ['forms.view', 'forms.submit', 'forms.manage', 'forms.view_all', 'forms.edit', 'forms.delete'])
-  ) {
+  if (!currentUser || !canAccessFormsWorkspace(currentUser)) {
     return res.status(403).json({ error: 'شما مجوز مشاهده فرم‌ها را ندارید.' });
   }
 
-  const includeInactive = req.query.includeInactive === '1' && hasPermission(currentUser, 'forms.manage');
+  const canManageTemplates = hasPermission(currentUser, 'forms.manage');
+  const canCreateTemplates = hasPermission(currentUser, 'forms.create');
+  const includeInactive =
+    req.query.includeInactive === '1' && (canManageTemplates || canCreateTemplates);
+
   const rows = db
     .prepare(
       `SELECT f.*, w.title as defaultWorkflowTitle, u.name as creatorName
@@ -7782,14 +7888,36 @@ apiRouter.get('/forms', (req: Request, res: Response) => {
     )
     .all() as any[];
 
-  res.json({ forms: rows.map(formatCustomFormRow) });
+  const allowedFormIds = getUserAllowedFormIds(currentUser);
+  const isFullTemplatesViewer =
+    currentUser.role === 'ADMIN' ||
+    canManageTemplates ||
+    hasPermission(currentUser, ['forms.view_all', 'project_list.view']);
+
+  const filteredRows = isFullTemplatesViewer
+    ? rows
+    : rows.filter((r) => {
+        const isOwnCreated = Boolean(canCreateTemplates && r.createdById === currentUser.id);
+        if (allowedFormIds !== null) {
+          return allowedFormIds.has(r.id) || (includeInactive && isOwnCreated);
+        }
+        if (canCreateTemplates && !hasPermission(currentUser, ['forms.submit', 'forms.view', 'forms.edit', 'forms.delete'])) {
+          return isOwnCreated;
+        }
+        if (r.isActive === 0) {
+          return includeInactive && isOwnCreated;
+        }
+        return true;
+      });
+
+  res.json({ forms: filteredRows.map(formatCustomFormRow) });
 });
 
 // Create a custom form definition
 apiRouter.post('/forms', (req: Request, res: Response) => {
   const currentUser = getCurrentUser(req);
-  if (!currentUser || !hasPermission(currentUser, 'forms.manage')) {
-    return res.status(403).json({ error: 'شما مجوز طراحی و مدیریت فرم‌ساز را ندارید.' });
+  if (!currentUser || !hasPermission(currentUser, ['forms.create', 'forms.manage'])) {
+    return res.status(403).json({ error: 'شما مجوز ایجاد فرم جدید را ندارید.' });
   }
 
   const {
@@ -7855,6 +7983,27 @@ apiRouter.post('/forms', (req: Request, res: Response) => {
     now,
     now
   );
+
+  // Sync per-form matrix permission entry (`form_access.<id>`)
+  syncCustomFormPermission({ id, title: cleanTitle, isActive: isActive !== false });
+
+  // If creator only holds forms.create with restricted specific_forms list, grant them access to the form they just created
+  if (
+    currentUser.role !== 'ADMIN' &&
+    !hasPermission(currentUser, 'forms.manage') &&
+    getUserSpecificFormIds(currentUser).length > 0
+  ) {
+    try {
+      db.prepare('INSERT OR IGNORE INTO user_permissions (userId, permissionCode) VALUES (?, ?)').run(
+        currentUser.id,
+        `${FORM_ACCESS_PERMISSION_PREFIX}${id}`
+      );
+      db.prepare('INSERT OR IGNORE INTO user_permissions (userId, permissionCode) VALUES (?, ?)').run(
+        currentUser.id,
+        'specific_forms'
+      );
+    } catch {}
+  }
 
   const created = db
     .prepare(
@@ -7966,7 +8115,9 @@ apiRouter.put('/forms/:id', (req: Request, res: Response) => {
        LEFT JOIN users u ON f.createdById = u.id
        WHERE f.id = ?`
     )
-    .get(id);
+    .get(id) as any;
+
+  syncCustomFormPermission({ id, title: cleanTitle, isActive: updated?.isActive });
 
   res.json({ success: true, form: formatCustomFormRow(updated) });
 });
@@ -7985,15 +8136,17 @@ apiRouter.delete('/forms/:id', (req: Request, res: Response) => {
   }
 
   db.prepare('DELETE FROM custom_forms WHERE id = ?').run(id);
+  deleteCustomFormPermission(id);
   res.json({ success: true });
 });
 
-// List submitted forms (respecting view permissions & workflow participation)
+// List submitted forms (respecting view permissions, specific form grants & workflow participation)
 apiRouter.get('/form-submissions', (req: Request, res: Response) => {
   const currentUser = getCurrentUser(req);
   if (
     !currentUser ||
-    !hasPermission(currentUser, ['forms.view', 'forms.submit', 'forms.manage', 'forms.view_all', 'forms.edit', 'forms.delete'])
+    (!hasPermission(currentUser, ['forms.view', 'forms.submit', 'forms.manage', 'forms.view_all', 'forms.edit', 'forms.delete']) &&
+      !hasAnySpecificFormPerm(currentUser))
   ) {
     return res.status(403).json({ error: 'شما مجوز مشاهده فرم‌های ثبت‌شده را ندارید.' });
   }
@@ -8014,9 +8167,19 @@ apiRouter.get('/form-submissions', (req: Request, res: Response) => {
   const rows = (filterFormId ? db.prepare(sql).all(filterFormId) : db.prepare(sql).all()) as any[];
   const enriched = enrichProjectsForViewer(rows, currentUser);
 
-  const canViewAllForms = hasPermission(currentUser, ['forms.view_all', 'project_list.view']);
+  const canViewAllForms =
+    currentUser.role === 'ADMIN' ||
+    hasPermission(currentUser, ['forms.view_all', 'project_list.view']);
   if (canViewAllForms) {
     return res.json({ submissions: enriched });
+  }
+
+  const allowedFormIds = getUserAllowedFormIds(currentUser);
+  if (allowedFormIds !== null) {
+    const specificScoped = enriched.filter(
+      (item: any) => item.formId && allowedFormIds.has(item.formId)
+    );
+    return res.json({ submissions: specificScoped });
   }
 
   const approvalIds = new Set(
@@ -8067,6 +8230,11 @@ apiRouter.post('/form-submissions', (req: Request, res: Response) => {
 
   if (!formId || typeof formId !== 'string') {
     return res.status(400).json({ error: 'انتخاب فرم مبنا الزامی است.' });
+  }
+
+  const allowedFormIds = getUserAllowedFormIds(currentUser);
+  if (allowedFormIds !== null && !allowedFormIds.has(formId)) {
+    return res.status(403).json({ error: 'شما مجوز ثبت این فرم خاص را ندارید.' });
   }
 
   const formRow = db.prepare('SELECT * FROM custom_forms WHERE id = ?').get(formId) as any;
@@ -8271,6 +8439,7 @@ apiRouter.put('/form-submissions/:id', (req: Request, res: Response) => {
   }
 
   const isCreatorStepEdit = isUserActiveCreatorStepTurn(existing, currentUser.id);
+  const allowedFormIds = getUserAllowedFormIds(currentUser);
   const canCreatorPendingEdit = Boolean(
     hasPermission(currentUser, 'forms.submit') &&
       existing.createdById === currentUser.id &&
@@ -8280,6 +8449,15 @@ apiRouter.put('/form-submissions/:id', (req: Request, res: Response) => {
   const hasFullFormEdit = hasPermission(currentUser, ['forms.edit', 'projects.edit', 'project_list.edit']);
   if (!hasFullFormEdit && !isCreatorStepEdit && !canCreatorPendingEdit) {
     return res.status(403).json({ error: 'شما مجاز به ویرایش این فرم نیستید.' });
+  }
+  if (
+    !isCreatorStepEdit &&
+    !canCreatorPendingEdit &&
+    allowedFormIds !== null &&
+    existing.formId &&
+    !allowedFormIds.has(existing.formId)
+  ) {
+    return res.status(403).json({ error: 'شما مجاز به ویرایش رکوردهای این فرم خاص نیستید.' });
   }
 
   const {

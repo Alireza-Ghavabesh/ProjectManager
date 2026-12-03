@@ -741,13 +741,18 @@ function seedInitialData() {
     ['p-27', 'chat.direct.send', 'ارسال پیام خصوصی (پی‌وی)', 'ارتباطات', 'chat', 'ارسال پیام دو نفره به اعضای شورا و مدیران', 0],
 
     // Entity 11: فرم‌ها و فرم‌ساز پویا
-    ['p-65', 'forms', 'فرم‌ها و فرم‌ساز', 'فرم‌ها و فرم‌ساز', null, 'طراحی فرم‌های دلخواه، ثبت فرم توسط کاربران، مشاهده و مدیریت فرم‌های ثبت‌شده', 0],
-    ['p-66', 'forms.view', 'نمایش فرم‌های مرتبط و من', 'فرم‌ها و فرم‌ساز', 'forms', 'مشاهده فرم‌های قابل ثبت و فرم‌های ارسالی خود کاربر یا ارجاع‌شده به او', 0],
-    ['p-67', 'forms.submit', 'ثبت و پر کردن فرم', 'فرم‌ها و فرم‌ساز', 'forms', 'تکمیل و ارسال فرم‌های فعال تعریف‌شده در سامانه به گردش کار', 0],
-    ['p-68', 'forms.manage', 'طراحی و مدیریت فرم‌ساز', 'فرم‌ها و فرم‌ساز', 'forms', 'ساخت فرم جدید با عنوان دلخواه، تعریف فیلدها و اتصال گردش کار به فرم', 0],
-    ['p-69', 'forms.view_all', 'نمایش همه فرم‌های ثبت‌شده سامانه', 'فرم‌ها و فرم‌ساز', 'forms', 'مشاهده فهرست کامل فرم‌های ثبت‌شده توسط همه کاربران سامانه', 0],
+    ['p-65', 'forms', 'فرم‌ها و فرم‌ساز', 'فرم‌ها و فرم‌ساز', null, 'ایجاد فرم، ثبت فرم توسط کاربران، کارتابل فرم‌ها و مدیریت فرم‌های ثبت‌شده', 0],
+    ['p-66', 'forms.view', 'نمایش فرم‌های مرتبط و من', 'فرم‌ها و فرم‌ساز', 'forms', 'دسترسی به بخش فرم‌ها و مشاهده فرم‌های مجاز یا ارسالی خود کاربر', 0],
+    ['p-72', 'forms.create', 'ایجاد فرم جدید (طراحی فرم در فرم‌ساز)', 'فرم‌ها و فرم‌ساز', 'forms', 'امکان ساخت فرم جدید با فیلدها و گردش کار دلخواه در بخش فرم‌ساز (بدون نیاز به دسترسی ویرایش/حذف سایر قالب‌ها)', 0],
+    ['p-67', 'forms.submit', 'ثبت و پر کردن فرم', 'فرم‌ها و فرم‌ساز', 'forms', 'تکمیل و ارسال فرم‌های فعال مجاز تعریف‌شده در سامانه به گردش کار', 0],
+    ['p-68', 'forms.manage', 'مدیریت کامل، ویرایش و حذف قالب‌های فرم‌ساز', 'فرم‌ها و فرم‌ساز', 'forms', 'مدیریت کامل بخش فرم‌ساز شامل ویرایش، فعال/غیرفعال‌سازی و حذف تمام قالب‌های فرم', 0],
+    ['p-69', 'forms.view_all', 'نمایش همه فرم‌های ثبت‌شده سامانه', 'فرم‌ها و فرم‌ساز', 'forms', 'مشاهده فهرست کامل فرم‌های ثبت‌شده توسط همه کاربران برای همه فرم‌ها', 0],
     ['p-70', 'forms.edit', 'ویرایش فرم‌های ثبت‌شده', 'فرم‌ها و فرم‌ساز', 'forms', 'ویرایش اطلاعات و پیوست‌های فرم‌های ثبت‌شده', 0],
     ['p-71', 'forms.delete', 'حذف فرم‌های ثبت‌شده', 'فرم‌ها و فرم‌ساز', 'forms', 'حذف فرم‌های ثبت‌شده از سامانه', 1],
+    ['p-73', 'forms.cartable_approve', 'فقط مشاهده و تایید فرم در کارتابل (گردش کار)', 'فرم‌ها و فرم‌ساز', 'forms', 'کاربر فقط زمانی که فرمی در گردش کار به سمت یا نام او بیاید آن را در کارتابل می‌بیند و پس از تایید/اقدام از کارتابلش خارج می‌شود (بدون دسترسی به بخش فرم‌ها و فرم‌ساز)', 0],
+
+    // Entity 12: دسترسی موردی به فرم‌های خاص
+    ['p-74', 'specific_forms', 'دسترسی موردی به فرم‌های خاص', 'دسترسی به فرم‌های خاص', null, 'تعیین دقیق فرم‌هایی که کاربر یا گروه می‌تواند مشاهده یا ثبت کند (در صورت انتخاب‌شدن فرم‌های خاص، دسترسی فقط به همان فرم‌ها محدود می‌شود)', 0],
   ];
 
   // Upsert all canonical permissions cleanly without breaking foreign keys
@@ -921,7 +926,17 @@ function seedInitialData() {
 
   // One-time additive migration for Forms & Form Builder permissions
   if (isFormsPermMigration) {
-    const allFormsCodes = ['forms', 'forms.view', 'forms.submit', 'forms.manage', 'forms.view_all', 'forms.edit', 'forms.delete'];
+    const allFormsCodes = [
+      'forms',
+      'forms.view',
+      'forms.create',
+      'forms.submit',
+      'forms.manage',
+      'forms.view_all',
+      'forms.edit',
+      'forms.delete',
+      'forms.cartable_approve',
+    ];
     const basicFormsCodes = ['forms', 'forms.view', 'forms.submit'];
     for (const posId of ['pos-1', 'pos-root']) {
       if (existingPosSet.has(posId)) {
@@ -959,6 +974,73 @@ function seedInitialData() {
       }
     } catch (e) {}
   }
+
+  // One-time additive migration for granular form permissions (forms.create + forms.cartable_approve)
+  try {
+    const isGranularFormsMigrated = db
+      .prepare("SELECT 1 FROM system_settings WHERE key = 'migrated_forms_granular_v1'")
+      .get();
+    if (!isGranularFormsMigrated) {
+      const adminGranularCodes = ['forms.create', 'forms.cartable_approve'];
+      for (const posId of ['pos-1', 'pos-root']) {
+        if (existingPosSet.has(posId)) {
+          for (const code of adminGranularCodes) {
+            try { insertPosPerm.run(posId, code); } catch (e) {}
+          }
+        }
+      }
+      const insertUsrPerm = db.prepare('INSERT OR IGNORE INTO user_permissions (userId, permissionCode) VALUES (?, ?)');
+      const existingAdmins = db.prepare("SELECT id FROM users WHERE role = 'ADMIN'").all() as { id: string }[];
+      for (const adm of existingAdmins) {
+        for (const code of adminGranularCodes) {
+          try { insertUsrPerm.run(adm.id, code); } catch (e) {}
+        }
+      }
+      const insertSpp = db.prepare('INSERT OR IGNORE INTO structure_position_permissions (structurePositionId, permissionCode) VALUES (?, ?)');
+      if (db.prepare("SELECT 1 FROM structure_positions WHERE id = 'sp-org-root'").get()) {
+        for (const code of adminGranularCodes) {
+          try { insertSpp.run('sp-org-root', code); } catch (e) {}
+        }
+      }
+
+      // Anyone who already held forms.manage gets forms.create automatically (preserving existing managers)
+      const manageUsers = db
+        .prepare("SELECT userId FROM user_permissions WHERE permissionCode = 'forms.manage'")
+        .all() as Array<{ userId: string }>;
+      for (const r of manageUsers) {
+        try { insertUsrPerm.run(r.userId, 'forms.create'); } catch (e) {}
+      }
+      const manageGroups = db
+        .prepare("SELECT groupId FROM group_permissions WHERE permissionCode = 'forms.manage'")
+        .all() as Array<{ groupId: string }>;
+      const insertGrpPerm = db.prepare('INSERT OR IGNORE INTO group_permissions (groupId, permissionCode) VALUES (?, ?)');
+      for (const r of manageGroups) {
+        try { insertGrpPerm.run(r.groupId, 'forms.create'); } catch (e) {}
+      }
+      const managePos = db
+        .prepare("SELECT positionId FROM position_permissions WHERE permissionCode = 'forms.manage'")
+        .all() as Array<{ positionId: string }>;
+      for (const r of managePos) {
+        try { insertPosPerm.run(r.positionId, 'forms.create'); } catch (e) {}
+      }
+      const manageSp = db
+        .prepare("SELECT structurePositionId FROM structure_position_permissions WHERE permissionCode = 'forms.manage'")
+        .all() as Array<{ structurePositionId: string }>;
+      for (const r of manageSp) {
+        try { insertSpp.run(r.structurePositionId, 'forms.create'); } catch (e) {}
+      }
+
+      db.prepare(`
+        INSERT OR REPLACE INTO system_settings (key, value, description, updatedAt)
+        VALUES ('migrated_forms_granular_v1', '1', 'پرچم مهاجرت مجوزهای تفکیک‌شده فرم‌ساز', ?)
+      `).run(now);
+    }
+  } catch (e) {}
+
+  // Synchronize per-form permission entries (`form_access.<formId>`) for all existing custom forms
+  try {
+    syncAllCustomFormPermissions();
+  } catch (e) {}
 
   // 3. Seed Users
   const userCount = (db.prepare('SELECT count(*) as count FROM users').get() as any).count;
@@ -1711,6 +1793,60 @@ function seedInitialData() {
       );
     }
   } catch (e) {}
+}
+
+export const FORM_ACCESS_PERMISSION_PREFIX = 'form_access.';
+
+export function syncCustomFormPermission(form: { id: string; title: string; isActive?: number | boolean }) {
+  if (!form?.id) return;
+  const code = `${FORM_ACCESS_PERMISSION_PREFIX}${form.id}`;
+  const permId = `p-form-${form.id}`;
+  const isActive = form.isActive === undefined || form.isActive === null ? true : Boolean(form.isActive);
+  const title = `دسترسی به فرم «${form.title}»${isActive ? '' : ' (غیرفعال)'}`;
+  const description = `امکان مشاهده فرم «${form.title}»، پیگیری و کار با رکوردهای ثبت‌شده این فرم`;
+
+  db.prepare(`
+    INSERT INTO permissions (id, code, title, category, parentCode, description, isDanger)
+    VALUES (?, ?, ?, 'دسترسی به فرم‌های خاص', 'specific_forms', ?, 0)
+    ON CONFLICT(code) DO UPDATE SET
+      title = excluded.title,
+      category = excluded.category,
+      parentCode = excluded.parentCode,
+      description = excluded.description,
+      isDanger = 0
+  `).run(permId, code, title, description);
+}
+
+export function deleteCustomFormPermission(formId: string) {
+  if (!formId) return;
+  const code = `${FORM_ACCESS_PERMISSION_PREFIX}${formId}`;
+  try { db.prepare('DELETE FROM user_permissions WHERE permissionCode = ?').run(code); } catch {}
+  try { db.prepare('DELETE FROM group_permissions WHERE permissionCode = ?').run(code); } catch {}
+  try { db.prepare('DELETE FROM position_permissions WHERE permissionCode = ?').run(code); } catch {}
+  try { db.prepare('DELETE FROM structure_position_permissions WHERE permissionCode = ?').run(code); } catch {}
+  try { db.prepare('DELETE FROM permissions WHERE code = ?').run(code); } catch {}
+}
+
+export function syncAllCustomFormPermissions() {
+  const forms = db.prepare('SELECT id, title, isActive FROM custom_forms').all() as Array<{
+    id: string;
+    title: string;
+    isActive?: number;
+  }>;
+  const validCodes = new Set<string>();
+  for (const f of forms) {
+    syncCustomFormPermission(f);
+    validCodes.add(`${FORM_ACCESS_PERMISSION_PREFIX}${f.id}`);
+  }
+  const existingPerms = db
+    .prepare("SELECT code FROM permissions WHERE code LIKE 'form_access.%'")
+    .all() as Array<{ code: string }>;
+  for (const p of existingPerms) {
+    if (!validCodes.has(p.code)) {
+      const staleFormId = p.code.slice(FORM_ACCESS_PERMISSION_PREFIX.length);
+      deleteCustomFormPermission(staleFormId);
+    }
+  }
 }
 
 export function generateUniqueWorkflowTrackingCode(): string {

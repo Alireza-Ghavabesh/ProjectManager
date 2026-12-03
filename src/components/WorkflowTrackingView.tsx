@@ -989,6 +989,7 @@ export const WorkflowTrackingView: React.FC<WorkflowTrackingViewProps> = ({
 
                   {!isFinished &&
                     (canForwardWorkflow ||
+                      (item.recordKind === 'FORM' && hasPerm(currentUser, 'forms.cartable_approve')) ||
                       ((isCreatorRevisionTurn ||
                         item.steps.find((s) => s.stepOrder === item.currentStepOrder)?.config?.assigneeMode === 'CREATOR') &&
                         item.creatorId === currentUser.id)) &&

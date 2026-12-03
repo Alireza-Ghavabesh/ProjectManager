@@ -29,7 +29,7 @@ import {
   Workflow,
 } from '../types';
 import { api } from '../services/api';
-import { hasPerm } from '../utils/permissions';
+import { hasAnySpecificFormPerm, hasPerm } from '../utils/permissions';
 import { FormSubmissionModal } from './FormSubmissionModal';
 import { FORM_FIELD_TYPE_META, FormFieldInput } from './DynamicFormFieldInput';
 import { ProjectCard } from './ProjectCard';
@@ -79,19 +79,34 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
   initialSubTab,
 }) => {
   const canSubmit = hasPerm(currentUser, 'forms.submit');
+  const canCreateForm = hasPerm(currentUser, ['forms.create', 'forms.manage']);
   const canManage = hasPerm(currentUser, 'forms.manage');
-  const canViewSubmissions = hasPerm(currentUser, [
-    'forms.view',
-    'forms.view_all',
-    'forms.submit',
-    'forms.edit',
-    'forms.delete',
-    'forms.manage',
-  ]);
+  const canSeeBuilder = canCreateForm || canManage;
+  const canViewSubmissions =
+    hasPerm(currentUser, [
+      'forms.view',
+      'forms.view_all',
+      'forms.submit',
+      'forms.edit',
+      'forms.delete',
+      'forms.manage',
+    ]) || hasAnySpecificFormPerm(currentUser);
 
   const defaultTab: 'submit' | 'submissions' | 'builder' =
     initialSubTab || (canSubmit ? 'submit' : canViewSubmissions ? 'submissions' : 'builder');
   const [subTab, setSubTab] = useState<'submit' | 'submissions' | 'builder'>(defaultTab);
+
+  useEffect(() => {
+    const allowed =
+      (subTab === 'submit' && canSubmit) ||
+      (subTab === 'submissions' && canViewSubmissions) ||
+      (subTab === 'builder' && canSeeBuilder);
+    if (!allowed) {
+      if (canSubmit) setSubTab('submit');
+      else if (canViewSubmissions) setSubTab('submissions');
+      else if (canSeeBuilder) setSubTab('builder');
+    }
+  }, [subTab, canSubmit, canViewSubmissions, canSeeBuilder]);
 
   // Active modals for filling / editing form submissions
   const [selectedFormToFill, setSelectedFormToFill] = useState<CustomForm | null>(null);
@@ -127,7 +142,7 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
   const [builderMessage, setBuilderMessage] = useState('');
 
   const loadAllAdminForms = async () => {
-    if (!canManage) {
+    if (!canSeeBuilder) {
       setAllFormsAdmin(forms);
       return;
     }
@@ -141,12 +156,12 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
   };
 
   useEffect(() => {
-    if (canManage) {
+    if (canSeeBuilder) {
       loadAllAdminForms();
     } else {
       setAllFormsAdmin(forms);
     }
-  }, [forms, canManage]);
+  }, [forms, canSeeBuilder]);
 
   const activeForms = useMemo(() => forms.filter((f) => f.isActive !== false), [forms]);
 
@@ -485,7 +500,7 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
             </button>
           )}
 
-          {canManage && (
+          {canSeeBuilder && (
             <button
               type="button"
               onClick={() => setSubTab('builder')}
@@ -510,7 +525,7 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
           )}
         </div>
 
-        {subTab === 'builder' && canManage && !designerOpen && (
+        {subTab === 'builder' && canCreateForm && !designerOpen && (
           <button
             type="button"
             onClick={openNewFormDesigner}
@@ -532,11 +547,11 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
                 هنوز هیچ فرم فعالی در سیستم تعریف نشده است
               </h3>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                {canManage
+                {canCreateForm
                   ? 'از تب «طراحی فرم‌ساز» می‌توانید فرم دلخواه خود را با فیلدها و گردش کار اختصاصی ایجاد کنید.'
                   : 'مدیر سامانه می‌تواند فرم‌های مورد نیاز شما را از بخش فرم‌ساز ایجاد و فعال کند.'}
               </p>
-              {canManage && (
+              {canCreateForm && (
                 <button
                   type="button"
                   onClick={() => {
@@ -710,7 +725,7 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
       )}
 
       {/* ===================== SUB-TAB 3: FORM BUILDER ===================== */}
-      {subTab === 'builder' && canManage && (
+      {subTab === 'builder' && canSeeBuilder && (
         <div className="space-y-5">
           {builderMessage && (
             <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center gap-2">
@@ -1208,38 +1223,46 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleFormActive(frm)}
-                      className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 transition cursor-pointer"
-                    >
-                      {frm.isActive ? 'غیرفعال‌سازی' : 'فعال‌سازی'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditFormDesigner(frm, true)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition cursor-pointer"
-                      title="ایجاد کپی از این فرم"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>کپی</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditFormDesigner(frm, false)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-xs font-bold text-indigo-700 transition cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      <span>ویرایش</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteForm(frm)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 transition cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>حذف</span>
-                    </button>
+                    {canManage && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleFormActive(frm)}
+                        className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 transition cursor-pointer"
+                      >
+                        {frm.isActive ? 'غیرفعال‌سازی' : 'فعال‌سازی'}
+                      </button>
+                    )}
+                    {canCreateForm && (
+                      <button
+                        type="button"
+                        onClick={() => openEditFormDesigner(frm, true)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition cursor-pointer"
+                        title="ایجاد کپی از این فرم"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>کپی</span>
+                      </button>
+                    )}
+                    {canManage && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openEditFormDesigner(frm, false)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-xs font-bold text-indigo-700 transition cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>ویرایش</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteForm(frm)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>حذف</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               ))

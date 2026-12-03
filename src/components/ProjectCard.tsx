@@ -109,7 +109,9 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
   const canViewWorkflowHistory = hasPerm(currentUser, ['workflow.history.view', 'voting.confidential.view_all']);
   const canViewLiveStatus = hasPerm(currentUser, ['workflow.live_status.view', 'voting.confidential.view_all']);
   const canCastVote = hasPerm(currentUser, 'voting.cast');
-  const canForwardWorkflow = hasPerm(currentUser, 'workflow.forward');
+  const canForwardWorkflow =
+    hasPerm(currentUser, 'workflow.forward') ||
+    (isFormRecord && hasPerm(currentUser, 'forms.cartable_approve'));
   const canManageAttachments = canEditProject || (canCreateProject && currentUser.id === project.createdById);
 
   const handleManualApprove = async () => {

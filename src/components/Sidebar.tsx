@@ -1,6 +1,6 @@
 import React from 'react';
 import { User } from '../types';
-import { hasAnyPerm } from '../utils/permissions';
+import { CARTABLE_TAB_PERMISSIONS, hasAnyPerm, hasFormsTabAccess } from '../utils/permissions';
 import { 
   Building2, 
   Layers, 
@@ -78,7 +78,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           icon: Layers,
           badge: myTurnCount > 0 ? `${myTurnCount} نوبت شما` : pendingVotesCount > 0 ? `${pendingVotesCount} در انتظار` : null,
           badgeColor: myTurnCount > 0 ? 'bg-blue-500/15 text-blue-700 border-blue-300' : 'bg-amber-500/20 text-amber-700 border-amber-300',
-          permission: ['projects.view', 'projects.cartable.view', 'projects.create', 'projects.edit', 'projects.delete', 'workflow.forward', 'voting.cast', 'voting.confidential.view_all'],
+          permission: CARTABLE_TAB_PERMISSIONS,
         },
         {
           id: 'project_list' as const,
@@ -96,7 +96,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           icon: FileSpreadsheet,
           badge: formsCount > 0 ? `${formsCount}` : null,
           badgeColor: 'bg-teal-500/15 text-teal-700 border-teal-200',
-          permission: ['forms', 'forms.view', 'forms.submit', 'forms.manage', 'forms.view_all', 'forms.edit', 'forms.delete'],
+          permission: ['forms.view', 'forms.submit', 'forms.create', 'forms.manage', 'forms.view_all', 'forms.edit', 'forms.delete'],
         },
       ],
     },
@@ -311,7 +311,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="flex-1 overflow-y-auto py-3 px-2 sm:px-3 space-y-4">
           {menuGroups.map((group, groupIdx) => {
             const visibleItems = group.items.filter(
-              (item) => hasAccess(item.permission) || (item.id === 'projects' && myTurnCount > 0)
+              (item) =>
+                (item.id === 'forms' ? hasFormsTabAccess(currentUser) : hasAccess(item.permission)) ||
+                (item.id === 'projects' && myTurnCount > 0)
             );
             if (visibleItems.length === 0) return null;
 

@@ -47,7 +47,8 @@ function getCrudSlot(code: string): 'view' | 'create' | 'edit' | 'delete' | null
     code === 'workflow.history.view' ||
     code === 'workflow.live_status.view' ||
     code === 'voting.confidential.view_all' ||
-    code === 'projects.cartable.view'
+    code === 'projects.cartable.view' ||
+    code === 'forms.create'
   ) {
     return null;
   }
@@ -597,6 +598,11 @@ export const PermissionsTreeModal: React.FC<PermissionsTreeModalProps> = ({
                   </div>
 
                   {/* Expanded Body: 4-Column CRUD Strip + Extra Specialized Permissions */}
+                  {isExpanded && children.length === 0 && root.code === 'specific_forms' && (
+                    <div className="p-3.5 border-t border-slate-100 bg-white text-[11px] text-slate-500">
+                      هنوز هیچ فرمی در فرم‌ساز ایجاد نشده است؛ پس از ساخت هر فرم، امکان انتخاب موردی آن در این بخش فعال می‌شود.
+                    </div>
+                  )}
                   {isExpanded && children.length > 0 && (
                     <div className="p-3.5 space-y-3 border-t border-slate-100 bg-white">
                       {hasCrudStrip && (

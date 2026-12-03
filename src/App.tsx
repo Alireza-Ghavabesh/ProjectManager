@@ -20,7 +20,7 @@ import { SystemSettingsView } from './components/SystemSettingsView';
 import { SmsTestLab } from './components/SmsTestLab';
 import { LoginModal } from './components/LoginModal';
 import { OfflineIndicator } from './pwa/PWAComponents';
-import { hasPerm, hasAnyPerm } from './utils/permissions';
+import { CARTABLE_TAB_PERMISSIONS, hasAnyPerm, hasFormsTabAccess, hasPerm } from './utils/permissions';
 import { 
   Plus, 
   Layers, 
@@ -281,6 +281,7 @@ export default function App() {
     try {
       const canHandleResets = hasPerm(currentUser, 'system.users.edit');
       const canSeeProjectList = hasPerm(currentUser, 'project_list.view');
+      const canAccessForms = hasFormsTabAccess(currentUser);
       const fetchResetsPromise = canHandleResets
         ? api.getPasswordResetRequests().catch(() => [])
         : Promise.resolve([]);
@@ -288,8 +289,8 @@ export default function App() {
       const [prjs, allPrjs, frms, frmSubs, flds, pTypes, ents, structs, usrs, pos, st, wfs, me, resets] = await Promise.all([
         api.getProjects('cartable').catch(() => []),
         canSeeProjectList ? api.getProjects('all').catch(() => []) : Promise.resolve([]),
-        api.getForms().catch(() => []),
-        api.getFormSubmissions().catch(() => []),
+        canAccessForms ? api.getForms().catch(() => []) : Promise.resolve([]),
+        canAccessForms ? api.getFormSubmissions().catch(() => []) : Promise.resolve([]),
         api.getDynamicFields().catch(() => []),
         api.getProjectTypes().catch(() => []),
         api.getEntities().catch(() => []),
@@ -608,10 +609,10 @@ export default function App() {
   // Keep activeTab pointing to a section the user actually has permission to access
   useEffect(() => {
     if (!currentUser || activeTab === 'smstest') return;
-    const tabPermissions: Array<{ tab: typeof activeTab; perms: string[] }> = [
-      { tab: 'projects', perms: ['projects.view', 'projects.cartable.view', 'projects.create', 'projects.edit', 'projects.delete', 'workflow.forward', 'voting.cast', 'voting.confidential.view_all'] },
+    const tabPermissions: Array<{ tab: typeof activeTab; perms: string[]; customCheck?: () => boolean }> = [
+      { tab: 'projects', perms: CARTABLE_TAB_PERMISSIONS },
       { tab: 'project_list', perms: ['project_list.view', 'project_list.create', 'project_list.edit', 'project_list.delete'] },
-      { tab: 'forms', perms: ['forms', 'forms.view', 'forms.submit', 'forms.manage', 'forms.view_all', 'forms.edit', 'forms.delete'] },
+      { tab: 'forms', perms: [], customCheck: () => hasFormsTabAccess(currentUser) },
       { tab: 'structures', perms: ['structures.view', 'structures.create', 'structures.edit', 'structures.delete'] },
       { tab: 'workflows', perms: ['workflow.view', 'workflow.history.view', 'workflow.live_status.view', 'workflow.create', 'workflow.edit', 'workflow.delete'] },
       { tab: 'users', perms: ['system.users.view', 'system.users.create', 'system.users.edit', 'system.users.delete', 'system.permissions.manage', 'org.positions.view', 'org.positions.create', 'org.positions.edit', 'org.positions.delete'] },
@@ -619,9 +620,11 @@ export default function App() {
       { tab: 'settings', perms: ['settings.view', 'settings.edit', 'sms.rules.view', 'sms.rules.create', 'sms.rules.edit', 'sms.rules.delete'] },
       { tab: 'chat', perms: ['chat.view', 'chat.group.send', 'chat.direct.send'] },
     ];
+    const isTabAllowed = (entry: (typeof tabPermissions)[number]) =>
+      entry.customCheck ? entry.customCheck() : hasAnyPerm(currentUser, entry.perms);
     const currentEntry = tabPermissions.find((t) => t.tab === activeTab);
-    if (currentEntry && hasAnyPerm(currentUser, currentEntry.perms)) return;
-    const firstAllowed = tabPermissions.find((t) => hasAnyPerm(currentUser, t.perms));
+    if (currentEntry && isTabAllowed(currentEntry)) return;
+    const firstAllowed = tabPermissions.find((t) => isTabAllowed(t));
     if (firstAllowed && firstAllowed.tab !== activeTab) {
       setActiveTab(firstAllowed.tab);
     }
@@ -711,7 +714,12 @@ export default function App() {
     return true;
   });
 
-  const canViewCartable = hasPerm(currentUser, ['projects.view', 'projects.cartable.view', 'workflow.forward']);
+  const canViewCartable = hasPerm(currentUser, [
+    'projects.view',
+    'projects.cartable.view',
+    'workflow.forward',
+    'forms.cartable_approve',
+  ]);
   const canCreateProject = hasPerm(currentUser, 'projects.create');
   const canViewProjectList = hasPerm(currentUser, 'project_list.view');
   const canCreateProjectList = hasPerm(currentUser, 'project_list.create');
