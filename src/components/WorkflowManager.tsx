@@ -69,6 +69,7 @@ import {
   MessageSquareText,
   Paperclip,
   ShieldCheck,
+  Copy,
 } from 'lucide-react';
 
 interface WorkflowManagerProps {
@@ -180,6 +181,14 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  // Duplicate workflow modal state
+  const [copySourceWorkflow, setCopySourceWorkflow] = useState<Workflow | null>(null);
+  const [copyTitle, setCopyTitle] = useState('');
+  const [copyDescription, setCopyDescription] = useState('');
+  const [copyOpenAfterCreate, setCopyOpenAfterCreate] = useState(false);
+  const [copyLoading, setCopyLoading] = useState(false);
+  const [copyError, setCopyError] = useState('');
 
   // Cache for positions inside each structure
   const [structurePositionsMap, setStructurePositionsMap] = useState<Record<string, StructurePositionNode[]>>({});
@@ -1077,6 +1086,51 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
     }
   };
 
+  const handleOpenCopyModal = (wf: Workflow) => {
+    setCopySourceWorkflow(wf);
+    setCopyTitle('');
+    setCopyDescription(wf.description || '');
+    setCopyOpenAfterCreate(false);
+    setCopyError('');
+  };
+
+  const handleSubmitCopyWorkflow = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!copySourceWorkflow) return;
+    const cleanTitle = copyTitle.trim();
+    if (!cleanTitle) {
+      setCopyError('وارد کردن نام جدید برای کپی گردش کار الزامی است.');
+      return;
+    }
+    if (cleanTitle.toLowerCase() === copySourceWorkflow.title.trim().toLowerCase()) {
+      setCopyError('نام گردش کار جدید حتماً باید با نام گردش کار مبدأ متفاوت باشد.');
+      return;
+    }
+    if (workflows.some((w) => w.title.trim().toLowerCase() === cleanTitle.toLowerCase())) {
+      setCopyError('گردش کاری با این نام از قبل وجود دارد. لطفاً نام دیگری انتخاب کنید.');
+      return;
+    }
+
+    setCopyLoading(true);
+    setCopyError('');
+    try {
+      const res = await api.duplicateWorkflow(copySourceWorkflow.id, {
+        title: cleanTitle,
+        description: copyDescription.trim(),
+      });
+      const shouldOpenEditor = copyOpenAfterCreate && canEditWf;
+      setCopySourceWorkflow(null);
+      onRefresh();
+      if (shouldOpenEditor && res.workflow) {
+        handleOpenEdit(res.workflow);
+      }
+    } catch (err: any) {
+      setCopyError(err.message || 'خطا در کپی کردن گردش کار');
+    } finally {
+      setCopyLoading(false);
+    }
+  };
+
   const handleSetDefault = async (id: string) => {
     setError('');
     try {
@@ -1273,14 +1327,24 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                       })()}
                     </div>
 
-                    {(canEditWf || canDeleteWf) && (
-                      <div className="flex items-center gap-1.5">
+                    {(canCreateWf || canEditWf || canDeleteWf) && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         {canEditWf && !wf.isDefault && (
                           <button
                             onClick={() => handleSetDefault(wf.id)}
                             className="px-3 py-1 rounded-xl text-xs font-semibold text-slate-600 hover:text-indigo-600 hover:bg-indigo-50 transition cursor-pointer"
                           >
                             تنظیم به عنوان پیش‌فرض
+                          </button>
+                        )}
+                        {canCreateWf && (
+                          <button
+                            onClick={() => handleOpenCopyModal(wf)}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 hover:bg-emerald-50 hover:text-emerald-700 border border-slate-200 hover:border-emerald-200 text-xs font-bold transition cursor-pointer"
+                            title="ایجاد یک کپی جدید از این گردش کار با نام دلخواه"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>کپی گردش کار</span>
                           </button>
                         )}
                         {canEditWf && (
@@ -4164,6 +4228,111 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
               </aside>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Duplicate Workflow Modal (mandatory new name) */}
+      {copySourceWorkflow && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl bg-white border border-slate-200 shadow-2xl text-slate-800">
+            <div className="flex items-center justify-between p-5 border-b border-slate-100 bg-slate-50/80">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center shrink-0">
+                  <Copy className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900">کپی از گردش کار</h3>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    مبدأ: {copySourceWorkflow.title} ({copySourceWorkflow.steps.length} مرحله)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCopySourceWorkflow(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitCopyWorkflow} className="p-5 space-y-4">
+              {copyError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{copyError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  نام جدید گردش کار *
+                </label>
+                <input
+                  type="text"
+                  value={copyTitle}
+                  onChange={(e) => {
+                    setCopyTitle(e.target.value);
+                    if (copyError) setCopyError('');
+                  }}
+                  placeholder={`مثلاً: ${copySourceWorkflow.title} - نسخه ۲`}
+                  className="w-full rounded-xl bg-slate-50 border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-500"
+                  autoFocus
+                  required
+                />
+                <p className="text-[11px] text-slate-500 mt-1.5">
+                  برای ایجاد کپی، وارد کردن نام جدید و متفاوت با «{copySourceWorkflow.title}» الزامی است.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  توضیحات (اختیاری)
+                </label>
+                <textarea
+                  rows={2}
+                  value={copyDescription}
+                  onChange={(e) => setCopyDescription(e.target.value)}
+                  placeholder="توضیح مختصر برای گردش کار جدید..."
+                  className="w-full rounded-xl bg-slate-50 border border-slate-300 px-3.5 py-2 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              {canEditWf && (
+                <label className="flex items-center gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer text-xs font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={copyOpenAfterCreate}
+                    onChange={(e) => setCopyOpenAfterCreate(e.target.checked)}
+                    className="w-4 h-4 rounded text-indigo-600"
+                  />
+                  <span>پس از ایجاد کپی، بلافاصله در طراح بصری (Visio) باز شود</span>
+                </label>
+              )}
+
+              <div className="pt-2 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setCopySourceWorkflow(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    copyLoading ||
+                    !copyTitle.trim() ||
+                    copyTitle.trim().toLowerCase() === copySourceWorkflow.title.trim().toLowerCase()
+                  }
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{copyLoading ? 'در حال کپی...' : 'ایجاد کپی گردش کار'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

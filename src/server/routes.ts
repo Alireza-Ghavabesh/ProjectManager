@@ -66,17 +66,33 @@ function getCurrentUser(req: Request) {
     userId = rawToken;
   }
 
-  const user = db.prepare(`
+  const userRow = db.prepare(`
     SELECT u.id, u.username, u.name, u.role, u.positionId, u.avatar, u.phone,
+           u.hasSetPassword, u.password as _rawPwd,
            p.title as positionTitle, p.color as positionColor
     FROM users u
     LEFT JOIN positions p ON u.positionId = p.id
     WHERE u.id = ?
   `).get(userId) as any;
 
-  if (!user) return null;
+  if (!userRow) return null;
+  const hasSetPassword = computeUserHasSetPassword(userRow);
+  const { _rawPwd, hasSetPassword: _hsp, ...user } = userRow;
   const permissions = getUserPermissionsList(user);
-  return { ...user, permissions };
+  return { ...user, hasSetPassword, permissions };
+}
+
+function computeUserHasSetPassword(row: {
+  username?: string | null;
+  password?: string | null;
+  _rawPwd?: string | null;
+  hasSetPassword?: number | boolean | null;
+}): boolean {
+  if (row?.hasSetPassword === 0 || row?.hasSetPassword === false) return false;
+  const pwd = String(row?._rawPwd ?? row?.password ?? '');
+  const uname = String(row?.username || '');
+  if (uname.startsWith('m_') && /^[0-9a-f]{48}$/.test(pwd)) return false;
+  return true;
 }
 
 const EXPLICIT_ONLY_PERMISSIONS = new Set([
@@ -535,21 +551,24 @@ apiRouter.post('/auth/login', (req: Request, res: Response) => {
     return res.status(400).json({ error: 'نام کاربری و رمز عبور الزامی است.' });
   }
 
-  const user = db.prepare(`
+  const userRow = db.prepare(`
     SELECT u.id, u.username, u.name, u.role, u.positionId, u.avatar, u.phone,
+           u.hasSetPassword, u.password as _rawPwd,
            p.title as positionTitle, p.color as positionColor
     FROM users u
     LEFT JOIN positions p ON u.positionId = p.id
     WHERE u.username = ? AND u.password = ?
   `).get(username.trim().toLowerCase(), password) as any;
 
-  if (!user) {
+  if (!userRow) {
     return res.status(401).json({ error: 'نام کاربری یا رمز عبور اشتباه است.' });
   }
 
+  const hasSetPassword = computeUserHasSetPassword(userRow);
+  const { _rawPwd, hasSetPassword: _hsp, ...user } = userRow;
   const permissions = getUserPermissionsList(user);
   const groups = getUserAssignedGroups(user.id);
-  const fullUser = { ...user, permissions, groups };
+  const fullUser = { ...user, hasSetPassword, permissions, groups };
   const token = createJwtToken({
     sub: user.id,
     username: user.username,
@@ -746,6 +765,7 @@ apiRouter.post('/auth/mobile/verify-otp', (req: Request, res: Response) => {
   const candidateUsers = db
     .prepare(`
       SELECT u.id, u.username, u.name, u.role, u.positionId, u.avatar, u.phone,
+             u.hasSetPassword, u.password as _rawPwd,
              p.title as positionTitle, p.color as positionColor
       FROM users u
       LEFT JOIN positions p ON u.positionId = p.id
@@ -754,10 +774,10 @@ apiRouter.post('/auth/mobile/verify-otp', (req: Request, res: Response) => {
     `)
     .all() as any[];
 
-  let user = candidateUsers.find((u) => normalizeIranMobile(u.phone) === normalizedPhone);
+  let userRow = candidateUsers.find((u) => normalizeIranMobile(u.phone) === normalizedPhone);
   let isNewUser = false;
 
-  if (!user) {
+  if (!userRow) {
     isNewUser = true;
     const newId = `usr-${randomUUID().substring(0, 8)}`;
     const cleanName = providedName.length >= 2 ? providedName : `کاربر ${normalizedPhone}`;
@@ -772,8 +792,8 @@ apiRouter.post('/auth/mobile/verify-otp', (req: Request, res: Response) => {
 
     const createTx = db.transaction(() => {
       db.prepare(`
-        INSERT INTO users (id, username, password, name, role, positionId, avatar, phone, createdAt)
-        VALUES (?, ?, ?, ?, 'COUNCIL', NULL, ?, ?, ?)
+        INSERT INTO users (id, username, password, name, role, positionId, avatar, phone, hasSetPassword, createdAt)
+        VALUES (?, ?, ?, ?, 'COUNCIL', NULL, ?, ?, 0, ?)
       `).run(newId, baseUsername, randomPassword, cleanName, avatar, normalizedPhone, createdAt);
 
       const assignedGroups = assignDefaultGroupsToUser(newId);
@@ -790,9 +810,10 @@ apiRouter.post('/auth/mobile/verify-otp', (req: Request, res: Response) => {
     });
     createTx();
 
-    user = db
+    userRow = db
       .prepare(`
         SELECT u.id, u.username, u.name, u.role, u.positionId, u.avatar, u.phone,
+               u.hasSetPassword, u.password as _rawPwd,
                p.title as positionTitle, p.color as positionColor
         FROM users u
         LEFT JOIN positions p ON u.positionId = p.id
@@ -801,9 +822,11 @@ apiRouter.post('/auth/mobile/verify-otp', (req: Request, res: Response) => {
       .get(newId) as any;
   }
 
+  const hasSetPassword = computeUserHasSetPassword(userRow);
+  const { _rawPwd, hasSetPassword: _hsp, ...user } = userRow;
   const permissions = getUserPermissionsList(user);
   const groups = getUserAssignedGroups(user.id);
-  const fullUser = { ...user, permissions, groups };
+  const fullUser = { ...user, hasSetPassword, permissions, groups };
   const token = createJwtToken({
     sub: user.id,
     username: user.username,
@@ -827,22 +850,148 @@ apiRouter.post('/auth/change-password', (req: Request, res: Response) => {
     return res.status(401).json({ error: 'کاربر احراز هویت نشده است.' });
   }
 
-  const { currentPassword, newPassword } = req.body;
-  if (!currentPassword || !newPassword) {
-    return res.status(400).json({ error: 'رمز عبور فعلی و رمز عبور جدید الزامی هستند.' });
-  }
-
-  if (newPassword.trim().length < 4) {
+  const { currentPassword, newPassword } = req.body || {};
+  if (!newPassword || String(newPassword).trim().length < 4) {
     return res.status(400).json({ error: 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد.' });
   }
 
-  const dbUser = db.prepare('SELECT password FROM users WHERE id = ?').get(currentUser.id) as any;
-  if (!dbUser || dbUser.password !== currentPassword) {
-    return res.status(400).json({ error: 'رمز عبور فعلی اشتباه است.' });
+  const dbUser = db
+    .prepare('SELECT username, password, hasSetPassword FROM users WHERE id = ?')
+    .get(currentUser.id) as any;
+  if (!dbUser) {
+    return res.status(404).json({ error: 'حساب کاربری یافت نشد.' });
   }
 
-  db.prepare('UPDATE users SET password = ? WHERE id = ?').run(newPassword.trim(), currentUser.id);
+  const hasExistingPwd = computeUserHasSetPassword(dbUser);
+  if (hasExistingPwd) {
+    if (!currentPassword || dbUser.password !== currentPassword) {
+      return res.status(400).json({ error: 'رمز عبور فعلی اشتباه است.' });
+    }
+  }
+
+  db.prepare('UPDATE users SET password = ?, hasSetPassword = 1 WHERE id = ?').run(
+    String(newPassword).trim(),
+    currentUser.id
+  );
   res.json({ success: true, message: 'رمز عبور با موفقیت تغییر یافت.' });
+});
+
+// User self profile edit: name, username, and optional password (فقط پروفایل خودش)
+apiRouter.put('/auth/profile', (req: Request, res: Response) => {
+  const currentUser = getCurrentUser(req);
+  if (!currentUser) {
+    return res.status(401).json({ error: 'کاربر احراز هویت نشده است.' });
+  }
+
+  const { name, username, currentPassword, newPassword } = req.body || {};
+  const cleanName = typeof name === 'string' ? name.trim() : '';
+  const cleanUsername = typeof username === 'string' ? username.trim().toLowerCase() : '';
+  const cleanNewPassword = typeof newPassword === 'string' ? newPassword.trim() : '';
+
+  if (cleanName.length < 2 || cleanName.length > 100) {
+    return res.status(400).json({ error: 'نام و نام خانوادگی باید بین ۲ تا ۱۰۰ کاراکتر باشد.' });
+  }
+  if (!/^[a-z0-9._-]{3,40}$/.test(cleanUsername)) {
+    return res.status(400).json({
+      error: 'نام کاربری باید بین ۳ تا ۴۰ کاراکتر و شامل حروف کوچک انگلیسی، عدد یا علائم . _ - باشد.',
+    });
+  }
+
+  const dbUser = db
+    .prepare('SELECT id, username, name, password, avatar, hasSetPassword FROM users WHERE id = ?')
+    .get(currentUser.id) as any;
+  if (!dbUser) {
+    return res.status(404).json({ error: 'حساب کاربری یافت نشد.' });
+  }
+
+  const effectiveHasSetPassword = computeUserHasSetPassword(dbUser);
+  const usernameChanged = cleanUsername !== String(dbUser.username || '').toLowerCase();
+  const wantsPasswordChange = cleanNewPassword.length > 0;
+
+  if (wantsPasswordChange && cleanNewPassword.length < 4) {
+    return res.status(400).json({ error: 'رمز عبور جدید باید حداقل ۴ کاراکتر باشد.' });
+  }
+  if (wantsPasswordChange && effectiveHasSetPassword && cleanNewPassword === dbUser.password) {
+    return res.status(400).json({ error: 'رمز عبور جدید نمی‌تواند مشابه رمز عبور فعلی باشد.' });
+  }
+
+  if ((usernameChanged || wantsPasswordChange) && effectiveHasSetPassword) {
+    if (!currentPassword || typeof currentPassword !== 'string') {
+      return res.status(400).json({
+        error: 'برای تغییر نام کاربری یا رمز عبور، وارد کردن رمز عبور فعلی الزامی است.',
+      });
+    }
+    if (dbUser.password !== currentPassword) {
+      return res.status(400).json({ error: 'رمز عبور فعلی اشتباه است.' });
+    }
+  }
+
+  if (usernameChanged) {
+    const duplicate = db
+      .prepare('SELECT id FROM users WHERE LOWER(username) = ? AND id != ?')
+      .get(cleanUsername, currentUser.id);
+    if (duplicate) {
+      return res.status(400).json({
+        error: 'این نام کاربری قبلاً توسط کاربر دیگری ثبت شده است. لطفاً نام کاربری دیگری انتخاب کنید.',
+      });
+    }
+  }
+
+  const nextAvatar =
+    cleanName !== dbUser.name &&
+    (!dbUser.avatar || String(dbUser.avatar).startsWith('data:image/svg+xml'))
+      ? generateOfflineAvatarSvg(cleanName, currentUser.id)
+      : dbUser.avatar || '';
+
+  try {
+    if (wantsPasswordChange) {
+      db.prepare(`
+        UPDATE users
+        SET name = ?, username = ?, avatar = ?, password = ?, hasSetPassword = 1
+        WHERE id = ?
+      `).run(cleanName, cleanUsername, nextAvatar, cleanNewPassword, currentUser.id);
+    } else {
+      db.prepare(`
+        UPDATE users
+        SET name = ?, username = ?, avatar = ?
+        WHERE id = ?
+      `).run(cleanName, cleanUsername, nextAvatar, currentUser.id);
+    }
+  } catch (err: any) {
+    if (err?.message && err.message.includes('UNIQUE')) {
+      return res.status(400).json({ error: 'این نام کاربری قبلاً در سامانه ثبت شده است.' });
+    }
+    return res.status(500).json({ error: 'خطا در بروزرسانی مشخصات پروفایل.' });
+  }
+
+  const updatedRow = db
+    .prepare(`
+      SELECT u.id, u.username, u.name, u.role, u.positionId, u.avatar, u.phone,
+             u.hasSetPassword, u.password as _rawPwd,
+             p.title as positionTitle, p.color as positionColor
+      FROM users u
+      LEFT JOIN positions p ON u.positionId = p.id
+      WHERE u.id = ?
+    `)
+    .get(currentUser.id) as any;
+
+  const hasSetPassword = computeUserHasSetPassword(updatedRow);
+  const { _rawPwd, hasSetPassword: _hsp, ...user } = updatedRow;
+  const permissions = getUserPermissionsList(user);
+  const groups = getUserAssignedGroups(user.id);
+  const fullUser = { ...user, hasSetPassword, permissions, groups };
+  const token = createJwtToken({
+    sub: user.id,
+    username: user.username,
+    role: user.role,
+  });
+
+  res.json({
+    success: true,
+    message: 'مشخصات پروفایل کاربری با موفقیت بروزرسانی شد.',
+    token,
+    user: fullUser,
+  });
 });
 
 // Forgot password request from login screen (عمومی)
@@ -1142,7 +1291,7 @@ apiRouter.put('/users/:id', (req: Request, res: Response) => {
     if (password && password.trim()) {
       db.prepare(`
         UPDATE users
-        SET name = ?, role = ?, positionId = ?, phone = ?, password = ?
+        SET name = ?, role = ?, positionId = ?, phone = ?, password = ?, hasSetPassword = 1
         WHERE id = ?
       `).run(name, role, positionId || null, phone || '', password.trim(), id);
     } else {
@@ -2872,6 +3021,113 @@ apiRouter.post('/workflows/:id/set-default', (req: Request, res: Response) => {
   res.json({ success: true });
 });
 
+apiRouter.post('/workflows/:id/duplicate', (req: Request, res: Response) => {
+  const currentUser = getCurrentUser(req);
+  if (!currentUser || !hasPermission(currentUser, 'workflow.create')) {
+    return res.status(403).json({ error: 'شما مجاز به ایجاد یا کپی گردش کار نیستید.' });
+  }
+
+  const { id } = req.params;
+  const source = db.prepare('SELECT * FROM workflows WHERE id = ?').get(id) as any;
+  if (!source) {
+    return res.status(404).json({ error: 'گردش کار مبدأ یافت نشد.' });
+  }
+
+  const cleanTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+  if (!cleanTitle) {
+    return res.status(400).json({ error: 'وارد کردن نام جدید برای کپی گردش کار الزامی است.' });
+  }
+
+  const normalizedNew = cleanTitle.toLowerCase();
+  const normalizedSource = String(source.title || '').trim().toLowerCase();
+  if (normalizedNew === normalizedSource) {
+    return res.status(400).json({
+      error: 'نام گردش کار جدید نمی‌تواند با نام گردش کار مبدأ یکسان باشد. لطفاً نام دیگری وارد کنید.',
+    });
+  }
+
+  const titleConflict = db
+    .prepare('SELECT id FROM workflows WHERE LOWER(TRIM(title)) = ?')
+    .get(normalizedNew);
+  if (titleConflict) {
+    return res.status(400).json({
+      error: 'گردش کاری با این نام از قبل در سامانه وجود دارد. لطفاً نام دیگری انتخاب کنید.',
+    });
+  }
+
+  const cleanDescription =
+    typeof req.body?.description === 'string' ? req.body.description.trim() : source.description || '';
+
+  const sourceSteps = db
+    .prepare('SELECT * FROM workflow_steps WHERE workflowId = ? ORDER BY stepOrder ASC')
+    .all(id) as any[];
+
+  const newWorkflowId = `wf-${randomUUID().substring(0, 8)}`;
+  const now = new Date().toISOString();
+
+  const insertWf = db.prepare(
+    'INSERT INTO workflows (id, title, description, isDefault, diagramJson, createdAt) VALUES (?, ?, ?, 0, ?, ?)'
+  );
+  const insertStep = db.prepare(`
+    INSERT INTO workflow_steps (id, workflowId, stepOrder, title, structureId, positionId, positionIdsJson, actionType, description, configJson)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const tx = db.transaction(() => {
+    insertWf.run(newWorkflowId, cleanTitle, cleanDescription, source.diagramJson || null, now);
+    sourceSteps.forEach((s, idx) => {
+      insertStep.run(
+        `st-${randomUUID().substring(0, 8)}`,
+        newWorkflowId,
+        s.stepOrder || idx + 1,
+        s.title || `گام ${idx + 1}`,
+        s.structureId || null,
+        s.positionId || null,
+        s.positionIdsJson || '[]',
+        s.actionType || 'APPROVAL',
+        s.description || '',
+        s.configJson || '{}'
+      );
+    });
+  });
+
+  tx();
+
+  const createdWf = db.prepare('SELECT * FROM workflows WHERE id = ?').get(newWorkflowId) as any;
+  const createdSteps = db
+    .prepare(`
+      SELECT s.*, p.title as positionTitle, p.color as positionColor, ps.title as structureTitle
+      FROM workflow_steps s
+      LEFT JOIN positions p ON s.positionId = p.id
+      LEFT JOIN project_structures ps ON s.structureId = ps.id
+      WHERE s.workflowId = ?
+      ORDER BY s.stepOrder ASC
+    `)
+    .all(newWorkflowId) as any[];
+  const posMap = getPositionsLookupMap();
+  let diagram = null;
+  if (createdWf?.diagramJson) {
+    try {
+      diagram = JSON.parse(createdWf.diagramJson);
+    } catch {
+      diagram = null;
+    }
+  }
+
+  res.json({
+    success: true,
+    workflowId: newWorkflowId,
+    workflow: {
+      ...createdWf,
+      diagram,
+      projectCount: 0,
+      linkedStructureCount: 0,
+      linkedTypeCount: 0,
+      steps: createdSteps.map((s) => enrichStepObject(s, posMap)),
+    },
+  });
+});
+
 apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response) => {
   const currentUser = getCurrentUser(req);
   if (!currentUser) {
@@ -3896,6 +4152,168 @@ apiRouter.delete('/project-structures/:id', (req: Request, res: Response) => {
 
   db.prepare('DELETE FROM project_structures WHERE id = ?').run(id);
   res.json({ success: true });
+});
+
+apiRouter.post('/project-structures/:id/duplicate', (req: Request, res: Response) => {
+  const currentUser = getCurrentUser(req);
+  if (!currentUser || !hasPermission(currentUser, 'structures.create')) {
+    return res.status(403).json({ error: 'شما مجاز به کپی یا تعریف ساختار سازمانی جدید نیستید.' });
+  }
+
+  const { id } = req.params;
+  const source = db.prepare('SELECT * FROM project_structures WHERE id = ?').get(id) as any;
+  if (!source) {
+    return res.status(404).json({ error: 'ساختار مبدأ یافت نشد.' });
+  }
+
+  const cleanTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+  if (!cleanTitle) {
+    return res.status(400).json({ error: 'وارد کردن نام جدید برای کپی ساختار الزامی است.' });
+  }
+
+  if (cleanTitle.toLowerCase() === String(source.title || '').trim().toLowerCase()) {
+    return res.status(400).json({
+      error: 'نام ساختار جدید نمی‌تواند با نام ساختار مبدأ یکسان باشد. لطفاً نام دیگری وارد کنید.',
+    });
+  }
+
+  const conflict = db
+    .prepare('SELECT id FROM project_structures WHERE LOWER(TRIM(title)) = ?')
+    .get(cleanTitle.toLowerCase());
+  if (conflict) {
+    return res.status(400).json({ error: 'ساختاری با این نام از قبل در سامانه ثبت شده است.' });
+  }
+
+  const cleanCode =
+    typeof req.body?.code === 'string'
+      ? req.body.code.trim() || null
+      : source.code || null;
+  const cleanDescription =
+    typeof req.body?.description === 'string'
+      ? req.body.description.trim()
+      : source.description || '';
+  const includeMembers = req.body?.includeMembers !== false;
+  const includePermissions = req.body?.includePermissions !== false;
+
+  const newStructureId = `pstr-${randomUUID().substring(0, 8)}`;
+  const now = new Date().toISOString();
+
+  const sourceNodes = db
+    .prepare('SELECT * FROM structure_positions WHERE structureId = ? ORDER BY orderIndex ASC, createdAt ASC')
+    .all(id) as any[];
+
+  const spIdMap = new Map<string, string>();
+  sourceNodes.forEach((n) => {
+    spIdMap.set(n.id, `sp-${randomUUID().substring(0, 8)}`);
+  });
+
+  try {
+    const tx = db.transaction(() => {
+      db.prepare(`
+        INSERT INTO project_structures (id, title, code, description, category, defaultWorkflowId, orderIndex, isActive, createdAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        newStructureId,
+        cleanTitle,
+        cleanCode,
+        cleanDescription,
+        source.category || 'امور اداری و سازمانی',
+        source.defaultWorkflowId || null,
+        source.orderIndex || 0,
+        source.isActive !== undefined ? source.isActive : 1,
+        now
+      );
+
+      const insertSp = db.prepare(`
+        INSERT INTO structure_positions (id, structureId, positionId, parentId, orderIndex, createdAt)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `);
+
+      // Disable FK temporarily within transaction for parentId self-reference order independence
+      // Or insert roots first cleanly in topological order:
+      const remaining = [...sourceNodes];
+      const insertedOldIds = new Set<string>();
+      while (remaining.length > 0) {
+        const nextIdx = remaining.findIndex(
+          (n) => !n.parentId || insertedOldIds.has(n.parentId) || !spIdMap.has(n.parentId)
+        );
+        const idxToUse = nextIdx >= 0 ? nextIdx : 0;
+        const node = remaining.splice(idxToUse, 1)[0];
+        const newSpId = spIdMap.get(node.id)!;
+        const newParentId = node.parentId && spIdMap.has(node.parentId) ? spIdMap.get(node.parentId)! : null;
+        insertSp.run(
+          newSpId,
+          newStructureId,
+          node.positionId,
+          insertedOldIds.has(node.parentId) ? newParentId : null,
+          node.orderIndex || 0,
+          now
+        );
+        insertedOldIds.add(node.id);
+      }
+
+      if (includeMembers && sourceNodes.length > 0) {
+        const insertSpUser = db.prepare(
+          'INSERT OR IGNORE INTO structure_position_users (structurePositionId, userId) VALUES (?, ?)'
+        );
+        const spUsers = db
+          .prepare(`
+            SELECT spu.structurePositionId, spu.userId
+            FROM structure_position_users spu
+            JOIN structure_positions sp ON sp.id = spu.structurePositionId
+            WHERE sp.structureId = ?
+          `)
+          .all(id) as Array<{ structurePositionId: string; userId: string }>;
+        for (const row of spUsers) {
+          const mappedSpId = spIdMap.get(row.structurePositionId);
+          if (mappedSpId) {
+            insertSpUser.run(mappedSpId, row.userId);
+          }
+        }
+      }
+
+      if (includePermissions && sourceNodes.length > 0) {
+        const insertSpPerm = db.prepare(
+          'INSERT OR IGNORE INTO structure_position_permissions (structurePositionId, permissionCode) VALUES (?, ?)'
+        );
+        const spPerms = db
+          .prepare(`
+            SELECT spp.structurePositionId, spp.permissionCode
+            FROM structure_position_permissions spp
+            JOIN structure_positions sp ON sp.id = spp.structurePositionId
+            WHERE sp.structureId = ?
+          `)
+          .all(id) as Array<{ structurePositionId: string; permissionCode: string }>;
+        for (const row of spPerms) {
+          const mappedSpId = spIdMap.get(row.structurePositionId);
+          if (mappedSpId) {
+            insertSpPerm.run(mappedSpId, row.permissionCode);
+          }
+        }
+      }
+    });
+
+    tx();
+
+    const created = db
+      .prepare(`
+        SELECT ps.*, w.title as defaultWorkflowTitle,
+               0 as projectCount,
+               (SELECT COUNT(*) FROM structure_positions sp WHERE sp.structureId = ps.id) as positionCount,
+               (SELECT COUNT(DISTINCT spu.userId) FROM structure_positions sp JOIN structure_position_users spu ON sp.id = spu.structurePositionId WHERE sp.structureId = ps.id) as userCount
+        FROM project_structures ps
+        LEFT JOIN workflows w ON ps.defaultWorkflowId = w.id
+        WHERE ps.id = ?
+      `)
+      .get(newStructureId);
+
+    res.json({ success: true, structure: created });
+  } catch (err: any) {
+    if (err?.message && err.message.includes('UNIQUE')) {
+      return res.status(400).json({ error: 'این عنوان ساختار قبلاً ثبت شده است.' });
+    }
+    res.status(500).json({ error: 'خطا در کپی ساختار سازمانی.' });
+  }
 });
 
 // --------------------------------------------------------------------------

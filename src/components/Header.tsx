@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { User, UserNotification } from '../types';
-import { ChangePasswordModal } from './ChangePasswordModal';
+import { UserProfileModal } from './UserProfileModal';
 import {
   Menu,
   Layers,
@@ -24,6 +24,7 @@ import {
   AlertTriangle,
   AlertCircle,
   FileSpreadsheet,
+  UserCog,
 } from 'lucide-react';
 
 interface HeaderProps {
@@ -39,6 +40,7 @@ interface HeaderProps {
   onMarkAllNotificationsRead?: () => void;
   onDismissNotification?: (id: string) => void;
   onOpenNotificationProject?: (notif: UserNotification) => void;
+  onUserUpdated?: (user: User) => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -54,8 +56,9 @@ export const Header: React.FC<HeaderProps> = ({
   onMarkAllNotificationsRead,
   onDismissNotification,
   onOpenNotificationProject,
+  onUserUpdated,
 }) => {
-  const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [profileModalFocus, setProfileModalFocus] = useState<'profile' | 'password' | null>(null);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
   const notifContainerRef = useRef<HTMLDivElement>(null);
 
@@ -322,7 +325,7 @@ export const Header: React.FC<HeaderProps> = ({
             {/* Change Password Button for current user */}
             <button
               type="button"
-              onClick={() => setShowPasswordModal(true)}
+              onClick={() => setProfileModalFocus('password')}
               className="p-2 sm:px-2.5 sm:py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-indigo-50 hover:border-indigo-300 text-slate-700 hover:text-indigo-700 transition flex items-center gap-1 cursor-pointer text-xs font-semibold shadow-2xs"
               title="تغییر رمز عبور حساب کاربری من"
             >
@@ -330,9 +333,14 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="hidden lg:inline">تغییر رمز</span>
             </button>
 
-            {/* User Profile Badge */}
-            <div className="flex items-center gap-2 p-1.5 rounded-2xl bg-slate-50 border border-slate-200/80">
-              <div className="w-7 h-7 rounded-xl bg-indigo-100 text-indigo-700 font-bold text-xs flex items-center justify-center">
+            {/* User Profile Badge (Clickable -> opens full profile edit modal) */}
+            <button
+              type="button"
+              onClick={() => setProfileModalFocus('profile')}
+              className="flex items-center gap-2 p-1.5 rounded-2xl bg-slate-50 hover:bg-indigo-50/80 border border-slate-200/80 hover:border-indigo-300 transition cursor-pointer text-right group"
+              title="ویرایش پروفایل کاربری (نام، نام کاربری و رمز عبور)"
+            >
+              <div className="w-7 h-7 rounded-xl bg-indigo-100 text-indigo-700 font-bold text-xs flex items-center justify-center shrink-0">
                 {currentUser.name.charAt(0)}
               </div>
               <div className="text-right hidden sm:block">
@@ -344,21 +352,28 @@ export const Header: React.FC<HeaderProps> = ({
                     <span className="text-[8px] px-1 bg-indigo-100 text-indigo-700 rounded font-semibold">شورا</span>
                   )}
                 </div>
-                <div className="text-[10px] text-indigo-600 font-medium">
-                  {currentUser.positionTitle || 'عضو شورا'}
+                <div className="text-[10px] text-indigo-600 font-medium flex items-center gap-1">
+                  <span>{currentUser.positionTitle || 'عضو شورا'}</span>
+                  <span className="text-slate-400">·</span>
+                  <span className="text-slate-400 group-hover:text-indigo-600 transition font-mono" dir="ltr">
+                    @{currentUser.username}
+                  </span>
                 </div>
               </div>
-            </div>
+              <UserCog className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-600 transition hidden md:block ml-0.5 shrink-0" />
+            </button>
           </div>
 
         </div>
       </header>
 
-      {/* Change Password Modal */}
-      {showPasswordModal && (
-        <ChangePasswordModal
+      {/* User Profile & Password Modal */}
+      {profileModalFocus && (
+        <UserProfileModal
           currentUser={currentUser}
-          onClose={() => setShowPasswordModal(false)}
+          initialFocus={profileModalFocus}
+          onClose={() => setProfileModalFocus(null)}
+          onUserUpdated={onUserUpdated}
         />
       )}
     </>

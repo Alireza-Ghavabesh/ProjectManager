@@ -543,6 +543,9 @@ export function initDatabase() {
     db.prepare('ALTER TABLE users ADD COLUMN hasCustomPermissions INTEGER DEFAULT 0').run();
   } catch (e) {}
   try {
+    db.prepare('ALTER TABLE users ADD COLUMN hasSetPassword INTEGER DEFAULT 1').run();
+  } catch (e) {}
+  try {
     db.prepare('ALTER TABLE sms_rules ADD COLUMN actorPositionIds TEXT DEFAULT "[]"').run();
   } catch (e) {}
   try {

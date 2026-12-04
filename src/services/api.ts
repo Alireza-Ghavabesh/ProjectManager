@@ -138,6 +138,28 @@ class ApiService {
     return data;
   }
 
+  async updateProfile(payload: {
+    name: string;
+    username: string;
+    currentPassword?: string;
+    newPassword?: string;
+  }): Promise<{ success: boolean; message: string; token?: string; user: User }> {
+    const res = await fetch('/api/auth/profile', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeader() },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'خطا در بروزرسانی پروفایل کاربری');
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      if (data.token) sessionStorage.setItem('council_jwt_token', data.token);
+      if (data.user) sessionStorage.setItem('council_jwt_user', JSON.stringify(data.user));
+    }
+    return data;
+  }
+
   async forgotPassword(username: string, phone?: string, note?: string): Promise<{ success: boolean; message: string; requestId?: string }> {
     const res = await fetch('/api/auth/forgot-password', {
       method: 'POST',
@@ -503,6 +525,22 @@ class ApiService {
     }
   }
 
+  async duplicateWorkflow(
+    id: string,
+    payload: { title: string; description?: string }
+  ): Promise<{ success: boolean; workflowId: string; workflow: Workflow }> {
+    const res = await fetch(`/api/workflows/${id}/duplicate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeader() },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'خطا در کپی گردش کار');
+    }
+    return data;
+  }
+
   // Project Structures & Types (انواع و ساختارهای پویا و غیر استاتیک)
   async getProjectStructures(): Promise<ProjectStructure[]> {
     const res = await fetch('/api/project-structures', {
@@ -543,6 +581,26 @@ class ApiService {
       const data = await res.json();
       throw new Error(data.error || 'خطا در حذف ساختار پروژه');
     }
+  }
+
+  async duplicateProjectStructure(
+    id: string,
+    payload: {
+      title: string;
+      code?: string;
+      description?: string;
+      includeMembers?: boolean;
+      includePermissions?: boolean;
+    }
+  ): Promise<ProjectStructure> {
+    const res = await fetch(`/api/project-structures/${id}/duplicate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...this.getAuthHeader() },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'خطا در کپی ساختار سازمانی');
+    return data.structure;
   }
 
   // Structure Positions & Tree (درخت سمت‌ها و پرسنل ساختار)

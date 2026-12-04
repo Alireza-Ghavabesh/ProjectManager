@@ -29,6 +29,7 @@ import {
   ArrowDownToLine,
   ChevronDown,
   ChevronLeft,
+  Copy,
 } from 'lucide-react';
 
 interface ProjectStructuresManagerProps {
@@ -98,6 +99,17 @@ export const ProjectStructuresManager: React.FC<ProjectStructuresManagerProps> =
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [dndToast, setDndToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Duplicate Structure modal state
+  const [copySourceStructure, setCopySourceStructure] = useState<ProjectStructure | null>(null);
+  const [copyStructTitle, setCopyStructTitle] = useState('');
+  const [copyStructCode, setCopyStructCode] = useState('');
+  const [copyStructDescription, setCopyStructDescription] = useState('');
+  const [copyIncludeMembers, setCopyIncludeMembers] = useState(true);
+  const [copyIncludePermissions, setCopyIncludePermissions] = useState(true);
+  const [copyOpenTreeAfterCreate, setCopyOpenTreeAfterCreate] = useState(false);
+  const [copyStructLoading, setCopyStructLoading] = useState(false);
+  const [copyStructError, setCopyStructError] = useState('');
 
   // Drag & Drop state for visual tree builder
   type StructDragPayload =
@@ -302,6 +314,57 @@ export const ProjectStructuresManager: React.FC<ProjectStructuresManagerProps> =
       }
     } catch (err: any) {
       alert(err.message || 'خطا در حذف ساختار');
+    }
+  };
+
+  const handleOpenCopyStructure = (struct: ProjectStructure) => {
+    setCopySourceStructure(struct);
+    setCopyStructTitle('');
+    setCopyStructCode('');
+    setCopyStructDescription(struct.description || '');
+    setCopyIncludeMembers(true);
+    setCopyIncludePermissions(true);
+    setCopyOpenTreeAfterCreate(false);
+    setCopyStructError('');
+  };
+
+  const handleSubmitCopyStructure = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!copySourceStructure) return;
+    const cleanTitle = copyStructTitle.trim();
+    if (!cleanTitle) {
+      setCopyStructError('وارد کردن نام جدید برای کپی ساختار الزامی است.');
+      return;
+    }
+    if (cleanTitle.toLowerCase() === copySourceStructure.title.trim().toLowerCase()) {
+      setCopyStructError('نام ساختار جدید حتماً باید با نام ساختار مبدأ متفاوت باشد.');
+      return;
+    }
+    if (structures.some((s) => s.title.trim().toLowerCase() === cleanTitle.toLowerCase())) {
+      setCopyStructError('ساختاری با این نام از قبل در سامانه وجود دارد.');
+      return;
+    }
+
+    setCopyStructLoading(true);
+    setCopyStructError('');
+    try {
+      const created = await api.duplicateProjectStructure(copySourceStructure.id, {
+        title: cleanTitle,
+        code: copyStructCode.trim() || undefined,
+        description: copyStructDescription.trim(),
+        includeMembers: copyIncludeMembers,
+        includePermissions: copyIncludePermissions,
+      });
+      const shouldOpenTree = copyOpenTreeAfterCreate;
+      setCopySourceStructure(null);
+      onRefresh();
+      if (shouldOpenTree && created?.id) {
+        handleOpenStructureTree(created.id);
+      }
+    } catch (err: any) {
+      setCopyStructError(err.message || 'خطا در کپی کردن ساختار سازمانی');
+    } finally {
+      setCopyStructLoading(false);
     }
   };
 
@@ -1065,7 +1128,7 @@ export const ProjectStructuresManager: React.FC<ProjectStructuresManagerProps> =
                       <span>باز کردن درختواره، اعضا و دسترسی‌ها</span>
                     </button>
 
-                    {(canEditStruct || canDeleteStruct) && (
+                    {(canCreateStruct || canEditStruct || canDeleteStruct) && (
                       <div className="flex items-center justify-between pt-1">
                         {canEditStruct ? (
                           <button
@@ -1079,6 +1142,16 @@ export const ProjectStructuresManager: React.FC<ProjectStructuresManagerProps> =
                         )}
 
                         <div className="flex items-center gap-1.5">
+                          {canCreateStruct && (
+                            <button
+                              onClick={() => handleOpenCopyStructure(struct)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition cursor-pointer flex items-center gap-1 text-[11px] font-semibold"
+                              title="کپی ساختار به همراه درختواره سمت‌ها"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>کپی</span>
+                            </button>
+                          )}
                           {canEditStruct && (
                             <button
                               onClick={() => handleOpenEditStructure(struct)}
@@ -1915,6 +1988,143 @@ export const ProjectStructuresManager: React.FC<ProjectStructuresManagerProps> =
             onRefresh();
           }}
         />
+      )}
+
+      {/* ===================== DUPLICATE STRUCTURE MODAL (MANDATORY NEW NAME) ===================== */}
+      {copySourceStructure && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200 shadow-2xl text-slate-800">
+            <div className="flex items-center justify-between p-5 border-b border-slate-100 bg-slate-50/80">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center shrink-0">
+                  <Copy className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900">کپی از ساختار سازمانی</h3>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    مبدأ: {copySourceStructure.title} ({copySourceStructure.positionCount || 0} سمت)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCopySourceStructure(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitCopyStructure} className="p-5 space-y-4">
+              {copyStructError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>{copyStructError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  نام جدید ساختار *
+                </label>
+                <input
+                  type="text"
+                  value={copyStructTitle}
+                  onChange={(e) => {
+                    setCopyStructTitle(e.target.value);
+                    if (copyStructError) setCopyStructError('');
+                  }}
+                  placeholder={`مثلاً: ${copySourceStructure.title} - نسخه جدید`}
+                  className="w-full rounded-xl bg-slate-50 border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-500"
+                  autoFocus
+                  required
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  برای کپی ساختار، وارد کردن نام جدید و متفاوت با «{copySourceStructure.title}» اجباری است.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  کد ساختار (اختیاری)
+                </label>
+                <input
+                  type="text"
+                  value={copyStructCode}
+                  onChange={(e) => setCopyStructCode(e.target.value)}
+                  placeholder="مثلاً: STR-02"
+                  className="w-full rounded-xl bg-slate-50 border border-slate-300 px-3.5 py-2 text-xs font-mono text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-500 text-left"
+                  dir="ltr"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  توضیحات (اختیاری)
+                </label>
+                <textarea
+                  rows={2}
+                  value={copyStructDescription}
+                  onChange={(e) => setCopyStructDescription(e.target.value)}
+                  placeholder="توضیح مختصر درباره ساختار جدید..."
+                  className="w-full rounded-xl bg-slate-50 border border-slate-300 px-3.5 py-2 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div className="space-y-2 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={copyIncludeMembers}
+                    onChange={(e) => setCopyIncludeMembers(e.target.checked)}
+                    className="w-4 h-4 rounded text-indigo-600"
+                  />
+                  <span>کپی اعضای منتصب‌شده در سمت‌های درختواره</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={copyIncludePermissions}
+                    onChange={(e) => setCopyIncludePermissions(e.target.checked)}
+                    className="w-4 h-4 rounded text-indigo-600"
+                  />
+                  <span>کپی دسترسی‌ها و مجوزهای اختصاصی هر شاخه</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={copyOpenTreeAfterCreate}
+                    onChange={(e) => setCopyOpenTreeAfterCreate(e.target.checked)}
+                    className="w-4 h-4 rounded text-indigo-600"
+                  />
+                  <span>پس از کپی، درختواره ساختار جدید باز شود</span>
+                </label>
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setCopySourceStructure(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    copyStructLoading ||
+                    !copyStructTitle.trim() ||
+                    copyStructTitle.trim().toLowerCase() === copySourceStructure.title.trim().toLowerCase()
+                  }
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{copyStructLoading ? 'در حال کپی...' : 'ایجاد کپی ساختار'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

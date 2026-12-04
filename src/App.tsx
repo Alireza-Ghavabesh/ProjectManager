@@ -804,6 +804,10 @@ export default function App() {
           onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
           onDismissNotification={handleDismissNotification}
           onOpenNotificationProject={handleOpenNotificationProject}
+          onUserUpdated={(updatedUser) => {
+            setCurrentUser(updatedUser);
+            setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? { ...u, ...updatedUser } : u)));
+          }}
         />
 
         {/* Content Container */}

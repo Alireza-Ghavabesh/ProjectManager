@@ -87,6 +87,7 @@ export interface User {
   positionColor?: string;
   avatar?: string;
   phone?: string;
+  hasSetPassword?: boolean;
   createdAt?: string;
   permissions?: string[];
   groups?: Array<{
