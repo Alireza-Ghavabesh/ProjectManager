@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { User, Project, DynamicField, ProjectType, CustomEntity, CustomForm, Position, DashboardStats, ProjectStructure, Workflow, PasswordResetRequest, PublicSettings, UserNotification } from './types';
 import { api } from './services/api';
-import { Sidebar } from './components/Sidebar';
+import { Sidebar, AppTabKey } from './components/Sidebar';
 import { Header } from './components/Header';
 import { ProjectCard } from './components/ProjectCard';
 import { VotingModal } from './components/VotingModal';
@@ -9,6 +9,7 @@ import { WorkflowTransitionModal } from './components/WorkflowTransitionModal';
 import { CreateProjectModal } from './components/CreateProjectModal';
 import { FormSubmissionModal } from './components/FormSubmissionModal';
 import { FormsWorkspace } from './components/FormsWorkspace';
+import { SingleFormWorkspace } from './components/SingleFormWorkspace';
 import { DynamicFieldsManager } from './components/DynamicFieldsManager';
 import { ProjectStructuresManager } from './components/ProjectStructuresManager';
 import { WorkflowManager } from './components/WorkflowManager';
@@ -76,7 +77,8 @@ export default function App() {
   const [cartableFeedbackMsg, setCartableFeedbackMsg] = useState('');
 
   // Navigation & Filters
-  const [activeTab, setActiveTab] = useState<'projects' | 'project_list' | 'forms' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest'>('projects');
+  const [activeTab, setActiveTab] = useState<AppTabKey>('projects');
+  const [selectedFormId, setSelectedFormId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'MY_TURN' | 'PENDING_MY_VOTE' | 'APPROVED' | 'NEEDS_REVISION' | 'REJECTED'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [listStatusFilter, setListStatusFilter] = useState<'ALL' | 'MY_TURN' | 'IN_REVIEW' | 'APPROVED' | 'NEEDS_REVISION' | 'REJECTED'>('ALL');
@@ -609,10 +611,21 @@ export default function App() {
   // Keep activeTab pointing to a section the user actually has permission to access
   useEffect(() => {
     if (!currentUser || activeTab === 'smstest') return;
-    const tabPermissions: Array<{ tab: typeof activeTab; perms: string[]; customCheck?: () => boolean }> = [
+    const activeForms = customForms.filter((f) => f.isActive !== false);
+    const canDesignOrManageForms = hasPerm(currentUser, ['forms.create', 'forms.manage']);
+    if (activeTab === 'form_view') {
+      if (hasFormsTabAccess(currentUser)) {
+        if (selectedFormId && activeForms.some((f) => f.id === selectedFormId)) return;
+        if (activeForms.length > 0) {
+          setSelectedFormId(activeForms[0].id);
+          return;
+        }
+      }
+    }
+    const tabPermissions: Array<{ tab: AppTabKey; perms: string[]; customCheck?: () => boolean }> = [
       { tab: 'projects', perms: CARTABLE_TAB_PERMISSIONS },
       { tab: 'project_list', perms: ['project_list.view', 'project_list.create', 'project_list.edit', 'project_list.delete'] },
-      { tab: 'forms', perms: [], customCheck: () => hasFormsTabAccess(currentUser) },
+      { tab: 'forms', perms: [], customCheck: () => hasFormsTabAccess(currentUser) && (canDesignOrManageForms || activeForms.length === 0) },
       { tab: 'structures', perms: ['structures.view', 'structures.create', 'structures.edit', 'structures.delete'] },
       { tab: 'workflows', perms: ['workflow.view', 'workflow.history.view', 'workflow.live_status.view', 'workflow.create', 'workflow.edit', 'workflow.delete'] },
       { tab: 'users', perms: ['system.users.view', 'system.users.create', 'system.users.edit', 'system.users.delete', 'system.permissions.manage', 'org.positions.view', 'org.positions.create', 'org.positions.edit', 'org.positions.delete'] },
@@ -624,11 +637,19 @@ export default function App() {
       entry.customCheck ? entry.customCheck() : hasAnyPerm(currentUser, entry.perms);
     const currentEntry = tabPermissions.find((t) => t.tab === activeTab);
     if (currentEntry && isTabAllowed(currentEntry)) return;
+    if (hasFormsTabAccess(currentUser) && activeForms.length > 0 && !canDesignOrManageForms) {
+      setSelectedFormId(activeForms[0].id);
+      setActiveTab('form_view');
+      return;
+    }
     const firstAllowed = tabPermissions.find((t) => isTabAllowed(t));
     if (firstAllowed && firstAllowed.tab !== activeTab) {
       setActiveTab(firstAllowed.tab);
+    } else if (hasFormsTabAccess(currentUser) && activeForms.length > 0) {
+      setSelectedFormId(activeForms[0].id);
+      setActiveTab('form_view');
     }
-  }, [currentUser, activeTab]);
+  }, [currentUser, activeTab, selectedFormId, customForms]);
 
   const handleLogout = () => {
     api.logout();
@@ -636,6 +657,7 @@ export default function App() {
     setToastNotifs([]);
     setCustomForms([]);
     setFormSubmissions([]);
+    setSelectedFormId(null);
     setCurrentUser(null);
   };
 
@@ -734,6 +756,9 @@ export default function App() {
   const canSeeCartableList = canViewCartable || canCastVote || projects.length > 0;
   const pendingResetRequests = resetRequests.filter((r) => r.status === 'PENDING');
 
+  const selectedSidebarForm =
+    customForms.find((f) => f.id === selectedFormId && f.isActive !== false) || null;
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 flex selection:bg-indigo-600 selection:text-white">
       
@@ -742,6 +767,12 @@ export default function App() {
         currentUser={currentUser}
         activeTab={activeTab}
         setActiveTab={setActiveTab}
+        customForms={customForms}
+        selectedFormId={selectedFormId}
+        onSelectForm={(formId) => {
+          setSelectedFormId(formId);
+          setActiveTab('form_view');
+        }}
         onLogout={handleLogout}
         pendingVotesCount={pendingVotesCount}
         myTurnCount={myTurnCount}
@@ -763,6 +794,8 @@ export default function App() {
         <Header
           currentUser={currentUser}
           activeTab={activeTab}
+          selectedFormTitle={selectedSidebarForm?.title}
+          selectedFormDescription={selectedSidebarForm?.description}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           notifications={notifications}
           pushPermission={pushPermission}
@@ -1461,6 +1494,21 @@ export default function App() {
             <FormsWorkspace
               currentUser={currentUser}
               forms={customForms}
+              submissions={formSubmissions}
+              workflows={workflows}
+              entities={customEntities}
+              dynamicFields={dynamicFields}
+              onRefreshData={refreshData}
+              onOpenWorkflowModal={(p) => setWorkflowProject(p)}
+              onOpenVoteModal={(p) => setVotingProject(p)}
+            />
+          )}
+
+          {/* ===================== TAB: SINGLE FORM WORKSPACE (فرم اختصاصی از سایدبار) ===================== */}
+          {activeTab === 'form_view' && selectedSidebarForm && (
+            <SingleFormWorkspace
+              form={selectedSidebarForm}
+              currentUser={currentUser}
               submissions={formSubmissions}
               workflows={workflows}
               entities={customEntities}

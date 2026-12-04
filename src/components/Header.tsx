@@ -28,7 +28,9 @@ import {
 
 interface HeaderProps {
   currentUser: User;
-  activeTab: 'projects' | 'project_list' | 'forms' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest';
+  activeTab: 'projects' | 'project_list' | 'forms' | 'form_view' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest';
+  selectedFormTitle?: string;
+  selectedFormDescription?: string;
   onOpenMobileMenu: () => void;
   notifications?: UserNotification[];
   pushPermission?: NotificationPermission | 'unsupported';
@@ -42,6 +44,8 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   currentUser,
   activeTab,
+  selectedFormTitle,
+  selectedFormDescription,
   onOpenMobileMenu,
   notifications = [],
   pushPermission = 'unsupported',
@@ -77,6 +81,12 @@ export const Header: React.FC<HeaderProps> = ({
         return { title: 'فهرست جامع پروژه‌ها', icon: FolderKanban, desc: 'مشاهده کل پروژه‌های ثبت‌شده در سامانه، جستجو، فیلتر وضعیت و مدیریت پرونده‌ها' };
       case 'forms':
         return { title: 'فرم‌های سازمانی و فرم‌ساز', icon: FileSpreadsheet, desc: 'تکمیل فرم‌های دلخواه، طراحی فرم‌ساز پویا و پیگیری فرم‌ها در گردش کار' };
+      case 'form_view':
+        return {
+          title: selectedFormTitle || 'فرم سازمانی',
+          icon: FileSpreadsheet,
+          desc: selectedFormDescription || 'تکمیل و پیگیری فرم در گردش کار سازمانی',
+        };
       case 'structures':
         return { title: 'مدیریت ساختار سازمانی', icon: FolderTree, desc: 'تعریف ساختارها (مانند ماموریت، مرخصی، مالی)، چیدمان درختی سمت‌ها و انتصاب پرسنل' };
       case 'workflows':

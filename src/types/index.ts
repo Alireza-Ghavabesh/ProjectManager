@@ -546,6 +546,7 @@ export interface Project {
   recordKind?: 'PROJECT' | 'FORM';
   formId?: string | null;
   formTitle?: string | null;
+  formShowAttachments?: boolean;
   formFields?: FormFieldDefinition[];
   productionType?: string;
   projectTypeId?: string | null;

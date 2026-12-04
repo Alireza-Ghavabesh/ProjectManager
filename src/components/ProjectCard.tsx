@@ -330,11 +330,16 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
     canForwardWorkflow ||
     (isCreatorRevisionTurn && project.createdById === currentUser.id) ||
     isCreatorAssignedStep;
-  const canManageAttachmentsEffective =
-    canManageAttachments ||
-    (isCreatorRevisionTurn && project.createdById === currentUser.id) ||
-    isCreatorAssignedStep ||
-    (isMyTurnInWorkflow && currentStep?.config?.allowAttachmentUploadInStep !== false);
+  const showGeneralAttachmentsSection = Boolean(
+    !isFormRecord || project.formShowAttachments || (project.attachments && project.attachments.length > 0)
+  );
+  const canManageAttachmentsEffective = Boolean(
+    showGeneralAttachmentsSection &&
+      (canManageAttachments ||
+        (isCreatorRevisionTurn && project.createdById === currentUser.id) ||
+        isCreatorAssignedStep ||
+        (isMyTurnInWorkflow && currentStep?.config?.allowAttachmentUploadInStep !== false))
+  );
   const singleStepActionLabel =
     !isCreatorRevisionTurn &&
     currentStep?.config?.allowedActions?.length === 1 &&
@@ -1287,18 +1292,20 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
             )}
           </div>
 
-          {/* Project Attachments & Files Section */}
-          <div className="p-3.5 rounded-2xl bg-slate-50/70 border border-slate-200/90">
-            <ProjectAttachments
-              projectId={project.id}
-              projectTitle={project.title}
-              attachments={project.attachments || []}
-              canManage={canManageAttachmentsEffective}
-              onAttachmentChange={() => {
-                if (onRefreshData) onRefreshData();
-              }}
-            />
-          </div>
+          {/* Project Attachments & Files Section (only for standard projects or forms with attachments enabled/present) */}
+          {showGeneralAttachmentsSection && (
+            <div className="p-3.5 rounded-2xl bg-slate-50/70 border border-slate-200/90">
+              <ProjectAttachments
+                projectId={project.id}
+                projectTitle={project.title}
+                attachments={project.attachments || []}
+                canManage={canManageAttachmentsEffective}
+                onAttachmentChange={() => {
+                  if (onRefreshData) onRefreshData();
+                }}
+              />
+            </div>
+          )}
 
           {/* Workflow Progress & Transition Bar */}
           {steps.length > 0 && (

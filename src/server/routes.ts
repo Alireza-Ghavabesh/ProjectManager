@@ -244,13 +244,13 @@ function hasAnySpecificFormPerm(user: any): boolean {
   return getUserSpecificFormIds(user).length > 0;
 }
 
-// Returns null when unrestricted (ADMIN or forms.view_all / forms.manage / project_list.view, or no specific form filter applied);
+// Returns null when unrestricted (ADMIN or forms.manage / project_list.view, or no specific form filter applied);
 // returns a Set<string> of allowed form IDs when user has one or more `form_access.<formId>` grants.
 function getUserAllowedFormIds(user: any): Set<string> | null {
   if (!user) return new Set<string>();
   if (
     user.role === 'ADMIN' ||
-    hasPermission(user, ['forms.view_all', 'forms.manage', 'project_list.view'])
+    hasPermission(user, ['forms.manage', 'project_list.view'])
   ) {
     return null;
   }
@@ -2601,9 +2601,9 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
   items = items.filter((it) => {
     if (it.recordKind === 'FORM') {
       if (trackingAllowedFormIds !== null) {
-        return Boolean(
-          it.isMyWorkflowTurn || (it.formId && trackingAllowedFormIds.has(it.formId))
-        );
+        if (!it.isMyWorkflowTurn && !(it.formId && trackingAllowedFormIds.has(it.formId))) {
+          return false;
+        }
       }
       return canViewAllForms || Boolean(it.isMyWorkflowTurn) || (canViewForms && Boolean(it._hasParticipated));
     }
@@ -5225,6 +5225,14 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
     'REJECTED',
   ]);
 
+  const customFormsShowAttMap = new Map<string, boolean>();
+  try {
+    const cfRows = db.prepare('SELECT id, showAttachments FROM custom_forms').all() as Array<{ id: string; showAttachments: number }>;
+    for (const r of cfRows) {
+      customFormsShowAttMap.set(r.id, Boolean(r.showAttachments));
+    }
+  } catch {}
+
   const result = projects.map((prj) => {
     let requirements = {};
     try {
@@ -5236,12 +5244,28 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
     if (prj.formFieldsJson) {
       try {
         const parsed = JSON.parse(prj.formFieldsJson);
-        if (Array.isArray(parsed)) formFields = parsed;
+        if (Array.isArray(parsed)) {
+          formFields = parsed.map((f: any, idx: number) => {
+            const ft = String(f?.fieldType || f?.type || 'text').trim() || 'text';
+            const ord = typeof f?.orderIndex === 'number' ? f.orderIndex : (typeof f?.order === 'number' ? f.order : idx + 1);
+            return {
+              ...f,
+              key: f?.key || f?.id,
+              fieldType: ft,
+              type: ft,
+              orderIndex: ord,
+              order: ord,
+            };
+          });
+        }
       } catch (e) {
         formFields = [];
       }
     }
     const recordKind = prj.recordKind === 'FORM' ? 'FORM' : 'PROJECT';
+    const formShowAttachments = recordKind === 'FORM' && prj.formId
+      ? Boolean(customFormsShowAttMap.get(prj.formId))
+      : false;
 
     const majorityInfo = calculateMajorityForProject(prj.id);
     const creatorUserObj = prj.createdById ? allUsers.find((u) => u.id === prj.createdById) : null;
@@ -5479,6 +5503,7 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
         recordKind,
         formId: prj.formId || null,
         formTitle: prj.formTitle || null,
+        formShowAttachments,
         formFields,
         hasWorkflow,
         projectTypeId: prj.projectTypeId || null,
@@ -5513,6 +5538,7 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
         recordKind,
         formId: prj.formId || null,
         formTitle: prj.formTitle || null,
+        formShowAttachments,
         formFields,
         hasWorkflow,
         projectTypeId: prj.projectTypeId || null,
@@ -5633,17 +5659,26 @@ apiRouter.get('/projects/:id', (req: Request, res: Response) => {
   const isFormRow = projectRow.recordKind === 'FORM';
   const formCartableOnly = hasFormCartableOnlyMode(currentUser);
   const allowedFormIds = isFormRow ? getUserAllowedFormIds(currentUser) : null;
+  const formIsAllowedForUser =
+    !isFormRow || allowedFormIds === null || Boolean(projectRow.formId && allowedFormIds.has(projectRow.formId));
+  const canViewAllFormSubmissions =
+    currentUser.role === 'ADMIN' ||
+    hasPermission(currentUser, ['forms.view_all', 'forms.manage', 'project_list.view', 'forms.edit']);
+  const canViewOwnFormSubmission = Boolean(
+    isFormRow &&
+      projectRow.createdById === currentUser.id &&
+      hasPermission(currentUser, ['forms.view', 'forms.view_all', 'forms.manage', 'forms.edit'])
+  );
   const hasSpecificFormView = Boolean(
-    isFormRow && allowedFormIds && projectRow.formId && allowedFormIds.has(projectRow.formId)
+    isFormRow && formIsAllowedForUser && (canViewAllFormSubmissions || canViewOwnFormSubmission)
   );
   const canAccess = formCartableOnly
     ? Boolean(isFormRow && enriched.isMyWorkflowTurn)
     : currentUser.role === 'ADMIN' ||
       hasPermission(currentUser, ['project_list.view', 'projects.view']) ||
-      (isFormRow && hasPermission(currentUser, ['forms.view_all', 'forms.edit'])) ||
       hasSpecificFormView ||
       enriched.isMyWorkflowTurn ||
-      projectRow.createdById === currentUser.id ||
+      (!isFormRow && projectRow.createdById === currentUser.id) ||
       hasNotifAccess;
 
   if (!canAccess) {
@@ -7758,36 +7793,73 @@ function normalizeFormFieldsInput(rawFields: any): Array<Record<string, any>> {
     if (!f || typeof f !== 'object') return;
     const label = String(f.label || '').trim();
     if (!label) return;
-    const rawType = String(f.type || 'text').trim();
-    const type = ALLOWED_FORM_FIELD_TYPES.has(rawType) ? rawType : 'text';
+    const rawType = String(f.fieldType || f.type || 'text').trim();
+    const resolvedType = ALLOWED_FORM_FIELD_TYPES.has(rawType) ? rawType : 'text';
     const id = String(f.id || '').trim() || `fld-${randomUUID().substring(0, 8)}`;
+    const key = String(f.key || '').trim() || id;
     const options = Array.isArray(f.options)
       ? f.options.map((o: any) => String(o || '').trim()).filter(Boolean)
       : [];
     const entityDisplayFieldIds = Array.isArray(f.entityDisplayFieldIds)
       ? f.entityDisplayFieldIds.map((x: any) => String(x || '').trim()).filter(Boolean)
       : undefined;
+    const orderVal =
+      typeof f.orderIndex === 'number' && Number.isFinite(f.orderIndex)
+        ? f.orderIndex
+        : typeof f.order === 'number' && Number.isFinite(f.order)
+        ? f.order
+        : idx + 1;
+    const entityId = typeof f.entityId === 'string' && f.entityId.trim() ? f.entityId.trim() : undefined;
+    const entityTitle =
+      entityId && typeof f.entityTitle === 'string' && f.entityTitle.trim()
+        ? f.entityTitle.trim()
+        : undefined;
     normalized.push({
       id,
+      key,
       label,
-      type,
+      fieldType: resolvedType,
+      type: resolvedType,
       unit: typeof f.unit === 'string' ? f.unit.trim() : '',
       required: Boolean(f.required),
       placeholder: typeof f.placeholder === 'string' ? f.placeholder.trim() : '',
       options,
-      entityId: typeof f.entityId === 'string' && f.entityId.trim() ? f.entityId.trim() : undefined,
+      entityId,
+      entityTitle,
       entityDisplayFieldIds,
-      order: typeof f.order === 'number' && Number.isFinite(f.order) ? f.order : idx + 1,
+      orderIndex: orderVal,
+      order: orderVal,
     });
   });
-  return normalized.sort((a, b) => a.order - b.order);
+  return normalized.sort((a, b) => (a.orderIndex ?? a.order) - (b.orderIndex ?? b.order));
 }
 
 function formatCustomFormRow(row: any) {
   let fields: any[] = [];
   try {
     const parsed = JSON.parse(row.fieldsJson || '[]');
-    if (Array.isArray(parsed)) fields = parsed;
+    if (Array.isArray(parsed)) {
+      fields = parsed.map((f: any, idx: number) => {
+        const ft = String(f?.fieldType || f?.type || 'text').trim();
+        const resolvedType = ALLOWED_FORM_FIELD_TYPES.has(ft) ? ft : 'text';
+        const ord =
+          typeof f?.orderIndex === 'number' && Number.isFinite(f.orderIndex)
+            ? f.orderIndex
+            : typeof f?.order === 'number' && Number.isFinite(f.order)
+            ? f.order
+            : idx + 1;
+        return {
+          ...f,
+          id: f?.id || `fld-${idx + 1}`,
+          key: f?.key || f?.id || `fld-${idx + 1}`,
+          fieldType: resolvedType,
+          type: resolvedType,
+          unit: typeof f?.unit === 'string' ? f.unit : '',
+          orderIndex: ord,
+          order: ord,
+        };
+      });
+    }
   } catch (e) {
     fields = [];
   }
@@ -7803,7 +7875,7 @@ function formatCustomFormRow(row: any) {
     showLocation: Boolean(row.showLocation),
     showDeadline: Boolean(row.showDeadline),
     showBudget: Boolean(row.showBudget),
-    showAttachments: row.showAttachments === undefined || row.showAttachments === null ? true : Boolean(row.showAttachments),
+    showAttachments: Boolean(row.showAttachments),
     isActive: row.isActive === undefined || row.isActive === null ? true : Boolean(row.isActive),
     fields,
     createdById: row.createdById || null,
@@ -7821,7 +7893,8 @@ function validateFormSubmissionRequirements(
     if (!field?.required) continue;
     const entry = requirements?.[field.id];
     const val = entry && typeof entry === 'object' && 'value' in entry ? entry.value : entry;
-    switch (field.type) {
+    const fType = field.fieldType || field.type || 'text';
+    switch (fType) {
       case 'checkbox':
         if (val !== true) {
           return `تکمیل / تیک زدن فیلد الزامی «${field.label}» ضروری است.`;
@@ -7892,7 +7965,7 @@ apiRouter.get('/forms', (req: Request, res: Response) => {
   const isFullTemplatesViewer =
     currentUser.role === 'ADMIN' ||
     canManageTemplates ||
-    hasPermission(currentUser, ['forms.view_all', 'project_list.view']);
+    hasPermission(currentUser, 'project_list.view');
 
   const filteredRows = isFullTemplatesViewer
     ? rows
@@ -7901,7 +7974,7 @@ apiRouter.get('/forms', (req: Request, res: Response) => {
         if (allowedFormIds !== null) {
           return allowedFormIds.has(r.id) || (includeInactive && isOwnCreated);
         }
-        if (canCreateTemplates && !hasPermission(currentUser, ['forms.submit', 'forms.view', 'forms.edit', 'forms.delete'])) {
+        if (canCreateTemplates && !hasPermission(currentUser, ['forms.submit', 'forms.view', 'forms.view_all', 'forms.edit', 'forms.delete'])) {
           return isOwnCreated;
         }
         if (r.isActive === 0) {
@@ -7976,7 +8049,7 @@ apiRouter.post('/forms', (req: Request, res: Response) => {
     showLocation ? 1 : 0,
     showDeadline ? 1 : 0,
     showBudget ? 1 : 0,
-    showAttachments === false ? 0 : 1,
+    showAttachments === true ? 1 : 0,
     isActive === false ? 0 : 1,
     JSON.stringify(normalizedFields),
     currentUser.id,
@@ -8021,7 +8094,7 @@ apiRouter.post('/forms', (req: Request, res: Response) => {
 // Update a custom form definition
 apiRouter.put('/forms/:id', (req: Request, res: Response) => {
   const currentUser = getCurrentUser(req);
-  if (!currentUser || !hasPermission(currentUser, 'forms.manage')) {
+  if (!currentUser || !hasPermission(currentUser, ['forms.manage', 'forms.create'])) {
     return res.status(403).json({ error: 'شما مجوز ویرایش ساختار فرم‌ساز را ندارید.' });
   }
 
@@ -8029,6 +8102,13 @@ apiRouter.put('/forms/:id', (req: Request, res: Response) => {
   const existing = db.prepare('SELECT * FROM custom_forms WHERE id = ?').get(id) as any;
   if (!existing) {
     return res.status(404).json({ error: 'فرم مورد نظر یافت نشد.' });
+  }
+
+  if (
+    !hasPermission(currentUser, 'forms.manage') &&
+    existing.createdById !== currentUser.id
+  ) {
+    return res.status(403).json({ error: 'شما فقط مجاز به ویرایش فرم‌هایی هستید که خودتان ایجاد کرده‌اید.' });
   }
 
   const {
@@ -8140,15 +8220,22 @@ apiRouter.delete('/forms/:id', (req: Request, res: Response) => {
   res.json({ success: true });
 });
 
-// List submitted forms (respecting view permissions, specific form grants & workflow participation)
+// List submitted forms (respecting view permissions: own-only vs all-users + specific form grants)
 apiRouter.get('/form-submissions', (req: Request, res: Response) => {
   const currentUser = getCurrentUser(req);
   if (
     !currentUser ||
-    (!hasPermission(currentUser, ['forms.view', 'forms.submit', 'forms.manage', 'forms.view_all', 'forms.edit', 'forms.delete']) &&
+    (!hasPermission(currentUser, ['forms.view', 'forms.submit', 'forms.manage', 'forms.view_all', 'forms.edit', 'forms.delete', 'project_list.view']) &&
       !hasAnySpecificFormPerm(currentUser))
   ) {
     return res.status(403).json({ error: 'شما مجوز مشاهده فرم‌های ثبت‌شده را ندارید.' });
+  }
+
+  const canViewSubmissionsList =
+    currentUser.role === 'ADMIN' ||
+    hasPermission(currentUser, ['forms.view', 'forms.view_all', 'forms.manage', 'forms.edit', 'forms.delete', 'project_list.view']);
+  if (!canViewSubmissionsList) {
+    return res.json({ submissions: [] });
   }
 
   const filterFormId = typeof req.query.formId === 'string' ? req.query.formId.trim() : '';
@@ -8167,44 +8254,22 @@ apiRouter.get('/form-submissions', (req: Request, res: Response) => {
   const rows = (filterFormId ? db.prepare(sql).all(filterFormId) : db.prepare(sql).all()) as any[];
   const enriched = enrichProjectsForViewer(rows, currentUser);
 
+  const allowedFormIds = getUserAllowedFormIds(currentUser);
+  const formScoped =
+    allowedFormIds !== null
+      ? enriched.filter((item: any) => item.formId && allowedFormIds.has(item.formId))
+      : enriched;
+
   const canViewAllForms =
     currentUser.role === 'ADMIN' ||
-    hasPermission(currentUser, ['forms.view_all', 'project_list.view']);
+    hasPermission(currentUser, ['forms.view_all', 'forms.manage', 'forms.edit', 'project_list.view']);
   if (canViewAllForms) {
-    return res.json({ submissions: enriched });
+    return res.json({ submissions: formScoped });
   }
 
-  const allowedFormIds = getUserAllowedFormIds(currentUser);
-  if (allowedFormIds !== null) {
-    const specificScoped = enriched.filter(
-      (item: any) => item.formId && allowedFormIds.has(item.formId)
-    );
-    return res.json({ submissions: specificScoped });
-  }
-
-  const approvalIds = new Set(
-    (
-      db
-        .prepare('SELECT DISTINCT projectId FROM workflow_step_approvals WHERE userId = ?')
-        .all(currentUser.id) as Array<{ projectId: string }>
-    ).map((r) => r.projectId)
-  );
-  const logIds = new Set(
-    (
-      db
-        .prepare('SELECT DISTINCT projectId FROM workflow_logs WHERE fromUserId = ?')
-        .all(currentUser.id) as Array<{ projectId: string }>
-    ).map((r) => r.projectId)
-  );
-
-  const scoped = enriched.filter(
-    (item: any) =>
-      item.createdById === currentUser.id ||
-      item.isMyWorkflowTurn ||
-      approvalIds.has(item.id) ||
-      logIds.has(item.id)
-  );
-  return res.json({ submissions: scoped });
+  // With `forms.view` (without `forms.view_all`), user only sees submissions they created themselves
+  const ownOnly = formScoped.filter((item: any) => item.createdById === currentUser.id);
+  return res.json({ submissions: ownOnly });
 });
 
 // Submit a new custom form instance and enter workflow

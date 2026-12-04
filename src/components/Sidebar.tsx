@@ -1,6 +1,6 @@
 import React from 'react';
-import { User } from '../types';
-import { CARTABLE_TAB_PERMISSIONS, hasAnyPerm, hasFormsTabAccess } from '../utils/permissions';
+import { CustomForm, User } from '../types';
+import { CARTABLE_TAB_PERMISSIONS, hasAnyPerm, hasFormsTabAccess, hasPerm } from '../utils/permissions';
 import { 
   Building2, 
   Layers, 
@@ -19,10 +19,15 @@ import {
   FileSpreadsheet
 } from 'lucide-react';
 
+export type AppTabKey = 'projects' | 'project_list' | 'forms' | 'form_view' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest';
+
 interface SidebarProps {
   currentUser: User;
-  activeTab: 'projects' | 'project_list' | 'forms' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest';
-  setActiveTab: (tab: 'projects' | 'project_list' | 'forms' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest') => void;
+  activeTab: AppTabKey;
+  setActiveTab: (tab: AppTabKey) => void;
+  customForms?: CustomForm[];
+  selectedFormId?: string | null;
+  onSelectForm?: (formId: string) => void;
   onLogout: () => void;
   pendingVotesCount?: number;
   myTurnCount?: number;
@@ -43,6 +48,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   currentUser,
   activeTab,
   setActiveTab,
+  customForms = [],
+  selectedFormId = null,
+  onSelectForm,
   onLogout,
   pendingVotesCount = 0,
   myTurnCount = 0,
@@ -59,6 +67,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   React.useEffect(() => {
     setLogoLoadError(false);
   }, [branding?.login_logo_url]);
+
+  const activeSidebarForms = React.useMemo(
+    () => (hasFormsTabAccess(currentUser) ? customForms.filter((f) => f.isActive !== false) : []),
+    [customForms, currentUser]
+  );
+  const canDesignOrManageForms = hasPerm(currentUser, ['forms.create', 'forms.manage']);
   // Check if current user has any required permission
   const hasAccess = (permissionCode?: string | string[]): boolean => {
     if (!permissionCode) return true;
@@ -181,8 +195,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
   ];
 
-  const handleSelectTab = (tab: typeof activeTab) => {
+  const handleSelectTab = (tab: AppTabKey) => {
     setActiveTab(tab);
+    setMobileOpen(false);
+  };
+
+  const handleSelectFormItem = (formId: string) => {
+    if (onSelectForm) {
+      onSelectForm(formId);
+    }
     setMobileOpen(false);
   };
 
@@ -310,12 +331,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Navigation Menu List */}
         <div className="flex-1 overflow-y-auto py-3 px-2 sm:px-3 space-y-4">
           {menuGroups.map((group, groupIdx) => {
-            const visibleItems = group.items.filter(
-              (item) =>
-                (item.id === 'forms' ? hasFormsTabAccess(currentUser) : hasAccess(item.permission)) ||
+            const visibleItems = group.items.filter((item) => {
+              if (item.id === 'forms') {
+                return (
+                  hasFormsTabAccess(currentUser) &&
+                  (canDesignOrManageForms || activeSidebarForms.length === 0)
+                );
+              }
+              return (
+                hasAccess(item.permission) ||
                 (item.id === 'projects' && myTurnCount > 0)
-            );
-            if (visibleItems.length === 0) return null;
+              );
+            });
+            const hasDirectFormsInGroup = groupIdx === 0 && activeSidebarForms.length > 0;
+            if (visibleItems.length === 0 && !hasDirectFormsInGroup) return null;
 
             return (
               <div key={groupIdx} className="space-y-1">
@@ -359,6 +388,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </button>
                   );
                 })}
+
+                {hasDirectFormsInGroup &&
+                  activeSidebarForms.map((frm) => {
+                    const isActive = activeTab === 'form_view' && selectedFormId === frm.id;
+                    return (
+                      <button
+                        key={`sidebar-form-${frm.id}`}
+                        onClick={() => handleSelectFormItem(frm.id)}
+                        className={`w-full text-right flex items-center justify-between p-2.5 rounded-2xl transition duration-150 cursor-pointer group ${
+                          isActive
+                            ? 'bg-indigo-600 text-white font-bold shadow-md shadow-indigo-500/25'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80 font-medium'
+                        }`}
+                        title={collapsed ? frm.title : undefined}
+                      >
+                        <div className={`flex items-center gap-3 overflow-hidden ${collapsed ? 'mx-auto justify-center' : ''}`}>
+                          <FileSpreadsheet className={`w-5 h-5 shrink-0 ${isActive ? 'text-white' : 'text-teal-600 group-hover:text-teal-700'}`} />
+                          {!collapsed && (
+                            <span className="text-xs truncate">
+                              {frm.title}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
               </div>
             );
           })}

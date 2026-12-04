@@ -49,6 +49,7 @@ interface FormsWorkspaceProps {
 
 interface EditableFieldDraft extends FormFieldDefinition {
   optionsText?: string;
+  hasUnit?: boolean;
 }
 
 const FIELD_TYPES_LIST: FormFieldType[] = [
@@ -132,7 +133,7 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
   const [builderShowLocation, setBuilderShowLocation] = useState(false);
   const [builderShowDeadline, setBuilderShowDeadline] = useState(false);
   const [builderShowBudget, setBuilderShowBudget] = useState(false);
-  const [builderShowAttachments, setBuilderShowAttachments] = useState(true);
+  const [builderShowAttachments, setBuilderShowAttachments] = useState(false);
   const [builderIsActive, setBuilderIsActive] = useState(true);
   const [builderFields, setBuilderFields] = useState<EditableFieldDraft[]>([]);
   const [showLivePreview, setShowLivePreview] = useState(false);
@@ -212,7 +213,7 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
     setBuilderShowLocation(false);
     setBuilderShowDeadline(false);
     setBuilderShowBudget(false);
-    setBuilderShowAttachments(true);
+    setBuilderShowAttachments(false);
     setBuilderIsActive(true);
     setBuilderFields([]);
     setShowLivePreview(false);
@@ -233,14 +234,23 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
     setBuilderShowLocation(Boolean(frm.showLocation));
     setBuilderShowDeadline(Boolean(frm.showDeadline));
     setBuilderShowBudget(Boolean(frm.showBudget));
-    setBuilderShowAttachments(frm.showAttachments !== false);
+    setBuilderShowAttachments(Boolean(frm.showAttachments));
     setBuilderIsActive(frm.isActive !== false);
     setBuilderFields(
-      (frm.fields || []).map((f, idx) => ({
-        ...f,
-        id: duplicate ? `fld-${Date.now()}-${idx}` : f.id,
-        optionsText: Array.isArray(f.options) ? f.options.join('، ') : '',
-      }))
+      (frm.fields || []).map((f, idx) => {
+        const resolvedType = ((f.fieldType || (f as any).type || 'text') as FormFieldType);
+        const unitStr = typeof f.unit === 'string' ? f.unit : '';
+        return {
+          ...f,
+          id: duplicate ? `fld-${Date.now()}-${idx}` : f.id,
+          key: duplicate ? `fld-${Date.now()}-${idx}` : (f.key || f.id),
+          fieldType: resolvedType,
+          unit: unitStr,
+          hasUnit: Boolean(unitStr.trim()),
+          optionsText: Array.isArray(f.options) ? f.options.join('، ') : '',
+          orderIndex: f.orderIndex ?? (f as any).order ?? idx + 1,
+        };
+      })
     );
     setShowLivePreview(false);
     setPreviewValues({});
@@ -259,6 +269,7 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
         label: '',
         fieldType: 'text',
         unit: '',
+        hasUnit: false,
         required: false,
         placeholder: '',
         options: [],
@@ -279,6 +290,7 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
       } catch {}
     }
     const newId = `fld-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const unitStr = df.unit || '';
     setBuilderFields((prev) => [
       ...prev,
       {
@@ -286,7 +298,8 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
         key: df.key || newId,
         label: df.name,
         fieldType: (df.fieldType as FormFieldType) || 'text',
-        unit: df.unit || '',
+        unit: unitStr,
+        hasUnit: Boolean(unitStr.trim()),
         required: false,
         placeholder: '',
         options: parsedOpts,
@@ -357,7 +370,7 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
         key: f.key || f.id,
         label: f.label.trim(),
         fieldType: f.fieldType,
-        unit: f.unit?.trim() || '',
+        unit: f.hasUnit ? (f.unit?.trim() || '') : '',
         required: Boolean(f.required),
         placeholder: f.placeholder?.trim() || '',
         options: parsedOptions,
@@ -999,7 +1012,7 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
                             <div className="sm:col-span-4">
                               <input
                                 type="text"
@@ -1026,17 +1039,7 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
                               </select>
                             </div>
 
-                            <div className="sm:col-span-2">
-                              <input
-                                type="text"
-                                value={fld.unit || ''}
-                                onChange={(e) => updateFieldAt(idx, { unit: e.target.value })}
-                                placeholder="واحد (اختیاری)"
-                                className="w-full rounded-xl bg-white border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-indigo-500"
-                              />
-                            </div>
-
-                            <div className="sm:col-span-2">
+                            <div className="sm:col-span-3">
                               <input
                                 type="text"
                                 value={fld.placeholder || ''}
@@ -1048,8 +1051,8 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
                               />
                             </div>
 
-                            <div className="sm:col-span-1 flex items-center">
-                              <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer">
+                            <div className="sm:col-span-2 flex items-center justify-end gap-3">
+                              <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700 cursor-pointer whitespace-nowrap">
                                 <input
                                   type="checkbox"
                                   checked={Boolean(fld.required)}
@@ -1061,6 +1064,33 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
                                 <span>الزامی</span>
                               </label>
                             </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(fld.hasUnit)}
+                                onChange={(e) =>
+                                  updateFieldAt(idx, {
+                                    hasUnit: e.target.checked,
+                                    unit: e.target.checked ? fld.unit || '' : '',
+                                  })
+                                }
+                                className="w-4 h-4 rounded text-indigo-600"
+                              />
+                              <span>دارای واحد سنجش</span>
+                            </label>
+
+                            {fld.hasUnit && (
+                              <input
+                                type="text"
+                                value={fld.unit || ''}
+                                onChange={(e) => updateFieldAt(idx, { unit: e.target.value })}
+                                placeholder="نام واحد سنجش (مثلاً: نفر، ساعت، روز، عدد...)"
+                                className="w-full sm:w-64 rounded-xl bg-white border border-indigo-300 px-3 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-indigo-500"
+                              />
+                            )}
                           </div>
 
                           {needsOptions && (
@@ -1125,10 +1155,16 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
                         <label className="block text-xs font-bold text-slate-700 mb-1">
                           {fld.label || 'بدون عنوان'}
                           {fld.required && <span className="text-rose-500 mr-1">*</span>}
+                          {fld.hasUnit && fld.unit && fld.fieldType !== 'number' && fld.fieldType !== 'currency' && (
+                            <span className="text-[10px] font-normal text-slate-400 mr-1">
+                              ({fld.unit})
+                            </span>
+                          )}
                         </label>
                         <FormFieldInput
                           field={{
                             ...fld,
+                            unit: fld.hasUnit ? (fld.unit?.trim() || '') : '',
                             options: (fld.optionsText || '')
                               .split(/[\n،,]+/)
                               .map((s) => s.trim())
@@ -1243,25 +1279,25 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
                         <span>کپی</span>
                       </button>
                     )}
+                    {(canManage || (canCreateForm && frm.createdById === currentUser.id)) && (
+                      <button
+                        type="button"
+                        onClick={() => openEditFormDesigner(frm, false)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-xs font-bold text-indigo-700 transition cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>ویرایش</span>
+                      </button>
+                    )}
                     {canManage && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => openEditFormDesigner(frm, false)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-xs font-bold text-indigo-700 transition cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>ویرایش</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteForm(frm)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 transition cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>حذف</span>
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteForm(frm)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>حذف</span>
+                      </button>
                     )}
                   </div>
                 </div>

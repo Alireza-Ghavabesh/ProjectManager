@@ -88,10 +88,12 @@ export const FormSubmissionModal: React.FC<FormSubmissionModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const showLocation = form ? form.showLocation : Boolean(editSubmission?.location);
-  const showDeadline = form ? form.showDeadline : Boolean(editSubmission?.deadline);
-  const showBudget = form ? form.showBudget : Boolean(editSubmission?.budgetEstimated);
-  const showAttachments = form ? form.showAttachments : true;
+  const showLocation = form ? Boolean(form.showLocation) : Boolean(editSubmission?.location);
+  const showDeadline = form ? Boolean(form.showDeadline) : Boolean(editSubmission?.deadline);
+  const showBudget = form ? Boolean(form.showBudget) : Boolean(editSubmission?.budgetEstimated);
+  const showAttachments = form
+    ? Boolean(form.showAttachments)
+    : Boolean(editSubmission?.formShowAttachments || (editSubmission?.attachments && editSubmission.attachments.length > 0));
 
   const canSelectWorkflow = Boolean(
     (!editSubmission && (form?.allowWorkflowSelect || canManageForms)) ||
