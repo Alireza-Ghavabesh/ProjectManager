@@ -48,6 +48,7 @@ function getCrudSlot(code: string): 'view' | 'create' | 'edit' | 'delete' | null
     code === 'workflow.live_status.view' ||
     code === 'voting.confidential.view_all' ||
     code === 'projects.cartable.view' ||
+    code === 'forms.view' ||
     code === 'forms.create'
   ) {
     return null;
@@ -173,7 +174,9 @@ export const PermissionsTreeModal: React.FC<PermissionsTreeModalProps> = ({
   const selectViewOnlyAll = () => {
     const views = new Set<string>();
     tree.forEach((root) => {
-      const viewChildren = (root.children || []).filter((c) => getCrudSlot(c.code) === 'view');
+      const viewChildren = (root.children || []).filter(
+        (c) => getCrudSlot(c.code) === 'view' || c.code === 'forms.view'
+      );
       if (viewChildren.length > 0) {
         views.add(root.code);
         viewChildren.forEach((c) => views.add(c.code));

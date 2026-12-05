@@ -12,6 +12,7 @@ import {
   FileSpreadsheet,
   GitBranch,
   Layers,
+  Lock,
   Plus,
   Search,
   Sliders,
@@ -29,7 +30,7 @@ import {
   Workflow,
 } from '../types';
 import { api } from '../services/api';
-import { hasAnySpecificFormPerm, hasPerm } from '../utils/permissions';
+import { hasPerm } from '../utils/permissions';
 import { FormSubmissionModal } from './FormSubmissionModal';
 import { FORM_FIELD_TYPE_META, FormFieldInput } from './DynamicFormFieldInput';
 import { ProjectCard } from './ProjectCard';
@@ -83,15 +84,11 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
   const canCreateForm = hasPerm(currentUser, ['forms.create', 'forms.manage']);
   const canManage = hasPerm(currentUser, 'forms.manage');
   const canSeeBuilder = canCreateForm || canManage;
+  const canViewAllSubmissions =
+    currentUser.role === 'ADMIN' ||
+    hasPerm(currentUser, ['forms.view_all', 'forms.manage', 'forms.edit', 'project_list.view']);
   const canViewSubmissions =
-    hasPerm(currentUser, [
-      'forms.view',
-      'forms.view_all',
-      'forms.submit',
-      'forms.edit',
-      'forms.delete',
-      'forms.manage',
-    ]) || hasAnySpecificFormPerm(currentUser);
+    canViewAllSubmissions || hasPerm(currentUser, ['forms.view', 'forms.delete']);
 
   const defaultTab: 'submit' | 'submissions' | 'builder' =
     initialSubTab || (canSubmit ? 'submit' : canViewSubmissions ? 'submissions' : 'builder');
@@ -643,6 +640,19 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
       {/* ===================== SUB-TAB 2: SUBMITTED FORMS LIST ===================== */}
       {subTab === 'submissions' && (
         <div className="space-y-4">
+          <div className="flex items-center justify-between gap-2 flex-wrap px-1">
+            <span
+              className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-lg border ${
+                canViewAllSubmissions
+                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                  : 'bg-slate-100 text-slate-700 border-slate-200'
+              }`}
+            >
+              {!canViewAllSubmissions && <Lock className="w-3.5 h-3.5" />}
+              {canViewAllSubmissions ? 'نمایش ثبت‌های همه کاربران' : 'نمایش فقط ثبت‌های خود شما'}
+            </span>
+          </div>
+
           {/* Status KPI Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
             {[

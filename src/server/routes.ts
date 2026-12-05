@@ -6091,7 +6091,7 @@ apiRouter.get('/projects/:id', (req: Request, res: Response) => {
     isFormRow && formIsAllowedForUser && (canViewAllFormSubmissions || canViewOwnFormSubmission)
   );
   const canAccess = formCartableOnly
-    ? Boolean(isFormRow && enriched.isMyWorkflowTurn)
+    ? Boolean((isFormRow && enriched.isMyWorkflowTurn) || hasSpecificFormView)
     : currentUser.role === 'ADMIN' ||
       hasPermission(currentUser, ['project_list.view', 'projects.view']) ||
       hasSpecificFormView ||
