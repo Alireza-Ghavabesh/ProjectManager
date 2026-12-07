@@ -119,7 +119,12 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
         return pt.defaultWorkflowId;
       }
     }
-    const createdMatches = wfs.filter((w) => w.diagram?.startTrigger?.event === 'PROJECT_CREATED');
+    const createdMatches = wfs.filter((w) => {
+      const trig = w.diagram?.startTrigger;
+      if (!trig || trig.event !== 'PROJECT_CREATED') return false;
+      if (trig.recordKind === 'FORM' || Boolean(trig.formId)) return false;
+      return true;
+    });
     if (createdMatches.length > 0) {
       const scored = createdMatches.find((w) => {
         const trig = w.diagram?.startTrigger;

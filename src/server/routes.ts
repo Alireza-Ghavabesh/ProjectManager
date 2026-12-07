@@ -2182,21 +2182,32 @@ function getUserAllPositionIds(userId: string, primaryPositionId?: string | null
   return set;
 }
 
-function resolveStartTriggerWorkflow(projectTypeId: string | null | undefined, creatorUser: { id: string; positionId?: string | null }): string | null {
+function resolveStartTriggerWorkflow(opts: {
+  recordKind?: 'PROJECT' | 'FORM';
+  projectTypeId?: string | null;
+  formId?: string | null;
+  creatorUser: { id: string; positionId?: string | null };
+}): string | null {
+  const kind = opts.recordKind === 'FORM' ? 'FORM' : 'PROJECT';
   const allWfs = db.prepare('SELECT id, isDefault, diagramJson FROM workflows ORDER BY isDefault DESC, createdAt ASC').all() as any[];
-  const creatorPosIds = getUserAllPositionIds(creatorUser.id, creatorUser.positionId);
+  const creatorPosIds = getUserAllPositionIds(opts.creatorUser.id, opts.creatorUser.positionId);
   const candidates: Array<{ id: string; score: number }> = [];
 
   for (const wf of allWfs) {
     const diagram = parseWorkflowDiagram(wf.diagramJson);
     const trigger = diagram?.startTrigger;
     if (!trigger || trigger.event !== 'PROJECT_CREATED') continue;
-    if (trigger.projectTypeId && trigger.projectTypeId !== projectTypeId) continue;
+    if (trigger.recordKind === 'FORM' && kind !== 'FORM') continue;
+    if (trigger.recordKind === 'PROJECT' && kind !== 'PROJECT') continue;
+    if (trigger.formId && (kind !== 'FORM' || trigger.formId !== opts.formId)) continue;
+    if (trigger.projectTypeId && (kind !== 'PROJECT' || trigger.projectTypeId !== opts.projectTypeId)) continue;
     if (trigger.creatorPositionId && !creatorPosIds.has(trigger.creatorPositionId)) continue;
     const stepCount = (db.prepare('SELECT count(*) as count FROM workflow_steps WHERE workflowId = ?').get(wf.id) as any)?.count || 0;
     if (stepCount === 0) continue;
     let score = 1;
+    if (trigger.formId) score += 5;
     if (trigger.projectTypeId) score += 4;
+    if (trigger.recordKind && trigger.recordKind !== 'ALL') score += 2;
     if (trigger.creatorPositionId) score += 4;
     if (wf.isDefault) score += 1;
     candidates.push({ id: wf.id, score });
@@ -2210,6 +2221,7 @@ function resolveStartTriggerWorkflow(projectTypeId: string | null | undefined, c
 function triggerPostApprovalWorkflows(projectId: string, actorUserId: string, now: string): boolean {
   const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId) as any;
   if (!project || project.status !== 'APPROVED') return false;
+  const projKind: 'PROJECT' | 'FORM' = project.recordKind === 'FORM' ? 'FORM' : 'PROJECT';
 
   const creatorRow = project.createdById
     ? (db.prepare('SELECT id, positionId FROM users WHERE id = ?').get(project.createdById) as any)
@@ -2224,14 +2236,19 @@ function triggerPostApprovalWorkflows(projectId: string, actorUserId: string, no
     const diagram = parseWorkflowDiagram(wf.diagramJson);
     const trigger = diagram?.startTrigger;
     if (!trigger || trigger.event !== 'PROJECT_APPROVED') continue;
+    if (trigger.recordKind === 'FORM' && projKind !== 'FORM') continue;
+    if (trigger.recordKind === 'PROJECT' && projKind !== 'PROJECT') continue;
     if (trigger.sourceWorkflowId && trigger.sourceWorkflowId !== project.workflowId) continue;
-    if (trigger.projectTypeId && trigger.projectTypeId !== project.projectTypeId) continue;
+    if (trigger.formId && (projKind !== 'FORM' || trigger.formId !== project.formId)) continue;
+    if (trigger.projectTypeId && (projKind !== 'PROJECT' || trigger.projectTypeId !== project.projectTypeId)) continue;
     if (trigger.creatorPositionId && !creatorPosIds.has(trigger.creatorPositionId)) continue;
     const stepCount = (db.prepare('SELECT count(*) as count FROM workflow_steps WHERE workflowId = ?').get(wf.id) as any)?.count || 0;
     if (stepCount === 0) continue;
     let score = 1;
     if (trigger.sourceWorkflowId) score += 4;
+    if (trigger.formId) score += 4;
     if (trigger.projectTypeId) score += 3;
+    if (trigger.recordKind && trigger.recordKind !== 'ALL') score += 2;
     if (trigger.creatorPositionId) score += 3;
     candidates.push({ wf, score });
   }
@@ -2262,7 +2279,7 @@ function triggerPostApprovalWorkflows(projectId: string, actorUserId: string, no
     fromUserId: actorUserId,
     toPositionId: nextPosId,
     action: 'WORKFLOW_AUTO_STARTED',
-    comment: `پس از تایید پروژه، گردش کار «${nextWf.title}» به صورت خودکار از گام اول آغاز شد`,
+    comment: `پس از تایید ${projKind === 'FORM' ? 'فرم' : 'پروژه'}، گردش کار «${nextWf.title}» به صورت خودکار از گام اول آغاز شد`,
     createdAt: now,
   });
 
@@ -2445,6 +2462,21 @@ apiRouter.get('/workflows', (_req: Request, res: Response) => {
       .all() as Array<{ workflowId: string; cnt: number }>
   ).forEach((row) => typeCountMap.set(row.workflowId, Number(row.cnt || 0)));
 
+  const formCountMap = new Map<string, number>();
+  const formTitlesMap = new Map<string, string[]>();
+  (
+    db
+      .prepare(
+        'SELECT defaultWorkflowId as workflowId, title FROM custom_forms WHERE defaultWorkflowId IS NOT NULL ORDER BY title ASC'
+      )
+      .all() as Array<{ workflowId: string; title: string }>
+  ).forEach((row) => {
+    formCountMap.set(row.workflowId, (formCountMap.get(row.workflowId) || 0) + 1);
+    const list = formTitlesMap.get(row.workflowId) || [];
+    list.push(row.title);
+    formTitlesMap.set(row.workflowId, list);
+  });
+
   const result = workflows.map((wf) => {
     const wfSteps = steps
       .filter((s) => s.workflowId === wf.id)
@@ -2463,6 +2495,8 @@ apiRouter.get('/workflows', (_req: Request, res: Response) => {
       projectCount: projectCountMap.get(wf.id) || 0,
       linkedStructureCount: structureCountMap.get(wf.id) || 0,
       linkedTypeCount: typeCountMap.get(wf.id) || 0,
+      linkedFormCount: formCountMap.get(wf.id) || 0,
+      linkedFormTitles: formTitlesMap.get(wf.id) || [],
       steps: wfSteps,
     };
   });
@@ -2976,16 +3010,18 @@ apiRouter.delete('/workflows/:id', (req: Request, res: Response) => {
   }
 
   const linkedProjects = db
-    .prepare('SELECT id, code, title FROM projects WHERE workflowId = ? ORDER BY updatedAt DESC')
-    .all(id) as Array<{ id: string; code: string; title: string }>;
+    .prepare(
+      "SELECT id, code, title, COALESCE(recordKind, 'PROJECT') as recordKind FROM projects WHERE workflowId = ? ORDER BY updatedAt DESC"
+    )
+    .all(id) as Array<{ id: string; code: string; title: string; recordKind: string }>;
   if (linkedProjects.length > 0) {
     const preview = linkedProjects
       .slice(0, 5)
       .map((p) => `${p.code} (${p.title})`)
       .join('، ');
-    const moreText = linkedProjects.length > 5 ? ` و ${linkedProjects.length - 5} پروژه دیگر` : '';
+    const moreText = linkedProjects.length > 5 ? ` و ${linkedProjects.length - 5} مورد دیگر` : '';
     return res.status(400).json({
-      error: `امکان حذف وجود ندارد: تعداد ${linkedProjects.length} پروژه به این گردش کار متصل هستند (${preview}${moreText}). برای حذف این گردش کار، ابتدا گردش کار این پروژه‌ها را در بخش ویرایش پروژه تغییر دهید یا پروژه‌های وابسته را حذف کنید.`,
+      error: `امکان حذف وجود ندارد: تعداد ${linkedProjects.length} پرونده (پروژه یا فرم ثبت‌شده) به این گردش کار متصل هستند (${preview}${moreText}). برای حذف این گردش کار، ابتدا گردش کار آن‌ها را تغییر دهید یا پرونده‌های وابسته را حذف کنید.`,
     });
   }
 
@@ -2993,6 +3029,7 @@ apiRouter.delete('/workflows/:id', (req: Request, res: Response) => {
     const tx = db.transaction(() => {
       db.prepare('UPDATE project_structures SET defaultWorkflowId = NULL WHERE defaultWorkflowId = ?').run(id);
       db.prepare('UPDATE project_types SET defaultWorkflowId = NULL WHERE defaultWorkflowId = ?').run(id);
+      db.prepare('UPDATE custom_forms SET defaultWorkflowId = NULL WHERE defaultWorkflowId = ?').run(id);
       db.prepare('DELETE FROM workflow_steps WHERE workflowId = ?').run(id);
       db.prepare('DELETE FROM workflows WHERE id = ?').run(id);
     });
@@ -3124,6 +3161,8 @@ apiRouter.post('/workflows/:id/duplicate', (req: Request, res: Response) => {
       projectCount: 0,
       linkedStructureCount: 0,
       linkedTypeCount: 0,
+      linkedFormCount: 0,
+      linkedFormTitles: [],
       steps: createdSteps.map((s) => enrichStepObject(s, posMap)),
     },
   });
@@ -6138,7 +6177,11 @@ apiRouter.post('/projects', (req: Request, res: Response) => {
   // Resolve target workflow: specified, matching PROJECT_CREATED trigger, or default workflow
   let targetWorkflowId = workflowId;
   if (!targetWorkflowId) {
-    targetWorkflowId = resolveStartTriggerWorkflow(resolvedProjectTypeId, currentUser);
+    targetWorkflowId = resolveStartTriggerWorkflow({
+      recordKind: 'PROJECT',
+      projectTypeId: resolvedProjectTypeId,
+      creatorUser: currentUser,
+    });
   }
   if (!targetWorkflowId) {
     const defaultWf = db.prepare('SELECT id FROM workflows WHERE isDefault = 1 LIMIT 1').get() as any;
@@ -8779,6 +8822,14 @@ apiRouter.post('/form-submissions', (req: Request, res: Response) => {
   if (!targetWorkflowId && formRow.defaultWorkflowId) {
     const wfRow = db.prepare('SELECT id FROM workflows WHERE id = ?').get(formRow.defaultWorkflowId) as any;
     if (wfRow?.id) targetWorkflowId = String(wfRow.id);
+  }
+  if (!targetWorkflowId) {
+    const triggeredWfId = resolveStartTriggerWorkflow({
+      recordKind: 'FORM',
+      formId: formRow.id,
+      creatorUser: currentUser,
+    });
+    if (triggeredWfId) targetWorkflowId = triggeredWfId;
   }
   if (!targetWorkflowId) {
     const defaultWf = db.prepare('SELECT id FROM workflows WHERE isDefault = 1 LIMIT 1').get() as any;

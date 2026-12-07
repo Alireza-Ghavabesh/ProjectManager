@@ -210,7 +210,11 @@ export async function dispatchWorkflowNotifications(params: DispatchWorkflowNoti
     const matchingRules = rules.filter((rule) => {
       if (rule.triggerEvent !== params.triggerEvent) return false;
 
-      if (rule.projectTypeId && rule.projectTypeId !== project.projectTypeId) {
+      const isFormRecord = project.recordKind === 'FORM';
+      if (rule.projectTypeId && (isFormRecord || rule.projectTypeId !== project.projectTypeId)) {
+        return false;
+      }
+      if (rule.formId && (!isFormRecord || rule.formId !== project.formId)) {
         return false;
       }
 

@@ -378,8 +378,10 @@ export interface WorkflowStep {
 
 export interface WorkflowStartTrigger {
   event: 'PROJECT_CREATED' | 'PROJECT_APPROVED' | 'MANUAL';
+  recordKind?: 'ALL' | 'PROJECT' | 'FORM';
   sourceWorkflowId?: string | null;
   projectTypeId?: string | null;
+  formId?: string | null;
   creatorPositionId?: string | null;
 }
 
@@ -413,6 +415,7 @@ export interface WorkflowNotificationRule {
   branchCondition?: 'ANY' | 'APPROVE' | 'REVISION' | 'REJECT';
   endOutcomeCondition?: 'ANY' | 'APPROVED' | 'REJECTED' | 'NEEDS_REVISION';
   projectTypeId?: string | null;
+  formId?: string | null;
   actorPositionId?: string | null;
   recipientModes: WorkflowNotificationRecipientMode[];
   targetStructureId?: string | null;
@@ -453,6 +456,8 @@ export interface Workflow {
   projectCount?: number;
   linkedStructureCount?: number;
   linkedTypeCount?: number;
+  linkedFormCount?: number;
+  linkedFormTitles?: string[];
   steps: WorkflowStep[];
 }
 

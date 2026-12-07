@@ -81,9 +81,36 @@ export const FormSubmissionModal: React.FC<FormSubmissionModalProps> = ({
   const initialWorkflowId = useMemo(() => {
     if (editSubmission?.workflowId) return editSubmission.workflowId;
     if (form?.defaultWorkflowId) return form.defaultWorkflowId;
+    if (form?.id) {
+      const matchingTriggers = workflows
+        .filter((w) => {
+          const trig = w.diagram?.startTrigger;
+          if (!trig || trig.event !== 'PROJECT_CREATED') return false;
+          if (trig.recordKind === 'PROJECT' || Boolean(trig.projectTypeId)) return false;
+          if (trig.formId && trig.formId !== form.id) return false;
+          if (trig.creatorPositionId && trig.creatorPositionId !== currentUser?.positionId) return false;
+          return w.steps.length > 0;
+        })
+        .sort((a, b) => {
+          const ta = a.diagram?.startTrigger;
+          const tb = b.diagram?.startTrigger;
+          const scoreA =
+            (ta?.formId ? 5 : 0) +
+            (ta?.recordKind === 'FORM' ? 2 : 0) +
+            (ta?.creatorPositionId ? 4 : 0) +
+            (a.isDefault ? 1 : 0);
+          const scoreB =
+            (tb?.formId ? 5 : 0) +
+            (tb?.recordKind === 'FORM' ? 2 : 0) +
+            (tb?.creatorPositionId ? 4 : 0) +
+            (b.isDefault ? 1 : 0);
+          return scoreB - scoreA;
+        });
+      if (matchingTriggers[0]) return matchingTriggers[0].id;
+    }
     const defWf = workflows.find((w) => w.isDefault) || workflows[0];
     return defWf?.id || '';
-  }, [editSubmission, form, workflows]);
+  }, [editSubmission, form, workflows, currentUser?.positionId]);
 
   const [title, setTitle] = useState(editSubmission?.title || '');
   const [code, setCode] = useState(editSubmission?.code || '');

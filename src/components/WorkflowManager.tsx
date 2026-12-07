@@ -13,6 +13,7 @@ import {
   User,
   ProjectStructure,
   ProjectType,
+  CustomForm,
   StructurePositionNode,
 } from '../types';
 import { api } from '../services/api';
@@ -77,6 +78,7 @@ interface WorkflowManagerProps {
   positions: Position[];
   structures?: ProjectStructure[];
   projectTypes?: ProjectType[];
+  customForms?: CustomForm[];
   users?: User[];
   currentUser: User;
   onRefresh: () => void;
@@ -149,6 +151,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
   positions,
   structures = [],
   projectTypes = [],
+  customForms = [],
   users = [],
   currentUser,
   onRefresh,
@@ -170,6 +173,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
   );
   const [designerMode, setDesignerMode] = useState<'bpmn' | 'list'>('bpmn');
   const [loadedProjectTypes, setLoadedProjectTypes] = useState<ProjectType[]>(projectTypes);
+  const [loadedForms, setLoadedForms] = useState<CustomForm[]>(customForms);
 
   // Toolbox state inside visual designer
   const [toolboxStructureId, setToolboxStructureId] = useState<string>('');
@@ -205,6 +209,14 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
       api.getProjectTypes().then(setLoadedProjectTypes).catch(() => {});
     }
   }, [projectTypes]);
+
+  useEffect(() => {
+    if (customForms.length > 0) {
+      setLoadedForms(customForms);
+    } else {
+      api.getForms(true).then(setLoadedForms).catch(() => {});
+    }
+  }, [customForms]);
 
   const loadAllStructurePositions = async () => {
     if (structures.length === 0) return;
@@ -1239,6 +1251,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
           workflows={workflows}
           positions={positions}
           users={users}
+          customForms={loadedForms}
           currentUser={currentUser}
           onOpenWorkflowModalByProjectId={onOpenWorkflowModalByProjectId}
         />
@@ -1304,20 +1317,49 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                       {(wf.projectCount || 0) > 0 && (
                         <span
                           className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 tabular-nums"
-                          title="تا زمانی که پروژه‌ای به این گردش کار متصل باشد، امکان حذف مستقیم وجود ندارد"
+                          title="تا زمانی که پرونده‌ای (پروژه یا فرم) به این گردش کار متصل باشد، امکان حذف مستقیم وجود ندارد"
                         >
                           <Layers className="w-3 h-3 text-amber-600" />
-                          متصل به {wf.projectCount} پروژه
+                          متصل به {wf.projectCount} پرونده
+                        </span>
+                      )}
+                      {(wf.linkedFormCount || 0) > 0 && (
+                        <span
+                          className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 tabular-nums"
+                          title={
+                            wf.linkedFormTitles && wf.linkedFormTitles.length > 0
+                              ? `فرم‌های متصل: ${wf.linkedFormTitles.join('، ')}`
+                              : 'فرم‌های متصل به این گردش کار'
+                          }
+                        >
+                          متصل به {wf.linkedFormCount} فرم
+                          {wf.linkedFormTitles && wf.linkedFormTitles.length > 0
+                            ? ` (${wf.linkedFormTitles.slice(0, 2).join('، ')}${
+                                wf.linkedFormTitles.length > 2 ? '...' : ''
+                              })`
+                            : ''}
                         </span>
                       )}
                       {(() => {
-                        const trig = wf.diagram?.startTrigger?.event || 'PROJECT_CREATED';
+                        const triggerObj = wf.diagram?.startTrigger;
+                        const trig = triggerObj?.event || 'PROJECT_CREATED';
+                        const scope =
+                          triggerObj?.recordKind ||
+                          (triggerObj?.formId ? 'FORM' : triggerObj?.projectTypeId ? 'PROJECT' : 'ALL');
                         const trigLbl =
                           trig === 'PROJECT_APPROVED'
-                            ? 'شروع: پس از تایید پروژه'
+                            ? scope === 'FORM'
+                              ? 'شروع: پس از تایید فرم'
+                              : scope === 'PROJECT'
+                              ? 'شروع: پس از تایید پروژه'
+                              : 'شروع: پس از تایید قبلی'
                             : trig === 'MANUAL'
                             ? 'شروع: انتخاب دستی'
-                            : 'شروع: ثبت پروژه جدید';
+                            : scope === 'FORM'
+                            ? 'شروع: ثبت فرم جدید'
+                            : scope === 'PROJECT'
+                            ? 'شروع: ثبت پروژه جدید'
+                            : 'شروع: ثبت پروژه یا فرم';
                         return (
                           <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-700 border border-slate-200">
                             <Zap className="w-3 h-3 text-indigo-600" />
@@ -1629,11 +1671,23 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                     <Zap className="w-3.5 h-3.5 text-emerald-600" />
                     <span>
                       شروع:{' '}
-                      {diagramLayout.startTrigger?.event === 'PROJECT_APPROVED'
-                        ? 'پس از تایید پروژه'
-                        : diagramLayout.startTrigger?.event === 'MANUAL'
-                        ? 'انتخاب دستی'
-                        : 'ثبت پروژه جدید'}
+                      {(() => {
+                        const st = diagramLayout.startTrigger;
+                        const scope = st?.recordKind || (st?.formId ? 'FORM' : st?.projectTypeId ? 'PROJECT' : 'ALL');
+                        if (st?.event === 'PROJECT_APPROVED') {
+                          return scope === 'FORM'
+                            ? 'پس از تایید فرم'
+                            : scope === 'PROJECT'
+                            ? 'پس از تایید پروژه'
+                            : 'پس از تایید قبلی';
+                        }
+                        if (st?.event === 'MANUAL') return 'انتخاب دستی';
+                        return scope === 'FORM'
+                          ? 'ثبت فرم جدید'
+                          : scope === 'PROJECT'
+                          ? 'ثبت پروژه جدید'
+                          : 'ثبت پروژه یا فرم';
+                      })()}
                     </span>
                   </button>
                 </div>
@@ -2340,18 +2394,18 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                           {[
                             {
                               val: 'PROJECT_CREATED' as const,
-                              title: 'ثبت پروژه جدید',
-                              desc: 'به‌محض ثبت پروژه جدید توسط کاربر، وارد گام ۱ این گردش می‌شود.',
+                              title: 'ثبت پروژه یا فرم جدید',
+                              desc: 'به‌محض ثبت پروژه یا فرم جدید توسط کاربر، وارد گام ۱ این گردش می‌شود.',
                             },
                             {
                               val: 'PROJECT_APPROVED' as const,
-                              title: 'تایید شدن پروژه (زنجیره‌ای)',
-                              desc: 'وقتی پروژه‌ای در گردش کار قبلی تایید نهایی شد، خودکار به این گردش کار وارد شود.',
+                              title: 'تایید نهایی (گردش کار زنجیره‌ای)',
+                              desc: 'وقتی پروژه یا فرمی در گردش کار قبلی تایید نهایی شد، خودکار به این گردش وارد شود.',
                             },
                             {
                               val: 'MANUAL' as const,
-                              title: 'انتخاب دستی هنگام ثبت پروژه',
-                              desc: 'فقط زمانی اجرا می‌شود که کاربر هنگام ثبت پروژه آن را انتخاب کند.',
+                              title: 'انتخاب دستی هنگام ثبت پروژه یا فرم',
+                              desc: 'فقط زمانی اجرا می‌شود که کاربر یا طراح فرم آن را به صورت مستقیم انتخاب کند.',
                             },
                           ].map((opt) => (
                             <label
@@ -2401,45 +2455,104 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                           </div>
                         )}
 
-                        {trig.event !== 'MANUAL' && (
-                          <div className="space-y-3 pt-2 border-t border-slate-200">
-                            <div>
-                              <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                                فیلتر نوع پروژه (اختیاری):
-                              </label>
-                              <select
-                                value={trig.projectTypeId || ''}
-                                onChange={(e) => updateTrig({ projectTypeId: e.target.value || null })}
-                                className="w-full rounded-lg bg-slate-50 border border-slate-300 px-2.5 py-2 text-xs text-slate-900"
-                              >
-                                <option value="">همه انواع پروژه</option>
-                                {loadedProjectTypes.map((pt) => (
-                                  <option key={pt.id} value={pt.id}>
-                                    {pt.title}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
+                        {trig.event !== 'MANUAL' && (() => {
+                          const scope =
+                            trig.recordKind ||
+                            (trig.formId ? 'FORM' : trig.projectTypeId ? 'PROJECT' : 'ALL');
+                          return (
+                            <div className="space-y-3 pt-2 border-t border-slate-200">
+                              <div>
+                                <label className="block text-[11px] font-bold text-slate-800 mb-1">
+                                  دامنه شمول (پروژه یا فرم):
+                                </label>
+                                <select
+                                  value={scope}
+                                  onChange={(e) => {
+                                    const nextScope = e.target.value as 'ALL' | 'PROJECT' | 'FORM';
+                                    updateTrig({
+                                      recordKind: nextScope,
+                                      projectTypeId: nextScope === 'FORM' ? null : trig.projectTypeId,
+                                      formId: nextScope === 'PROJECT' ? null : trig.formId,
+                                    });
+                                  }}
+                                  className="w-full rounded-lg bg-slate-50 border border-slate-300 px-2.5 py-2 text-xs font-bold text-slate-900"
+                                >
+                                  <option value="ALL">هر دو (پروژه‌ها و فرم‌های سازمانی)</option>
+                                  <option value="PROJECT">فقط پروژه‌ها / طرح‌ها</option>
+                                  <option value="FORM">فقط فرم‌های فرم‌ساز</option>
+                                </select>
+                              </div>
 
-                            <div>
-                              <label className="block text-[11px] font-bold text-slate-800 mb-1">
-                                شرط سمت ثبت‌کننده اولیه (اختیاری):
-                              </label>
-                              <select
-                                value={trig.creatorPositionId || ''}
-                                onChange={(e) => updateTrig({ creatorPositionId: e.target.value || null })}
-                                className="w-full rounded-lg bg-slate-50 border border-slate-300 px-2.5 py-2 text-xs text-slate-900"
-                              >
-                                <option value="">همه سمت‌های ثبت‌کننده</option>
-                                {positions.map((pos) => (
-                                  <option key={pos.id} value={pos.id}>
-                                    {pos.title}
-                                  </option>
-                                ))}
-                              </select>
+                              {scope !== 'FORM' && (
+                                <div>
+                                  <label className="block text-[11px] font-bold text-slate-800 mb-1">
+                                    فیلتر نوع پروژه (اختیاری):
+                                  </label>
+                                  <select
+                                    value={trig.projectTypeId || ''}
+                                    onChange={(e) =>
+                                      updateTrig({
+                                        projectTypeId: e.target.value || null,
+                                        ...(e.target.value ? { recordKind: 'PROJECT', formId: null } : {}),
+                                      })
+                                    }
+                                    className="w-full rounded-lg bg-slate-50 border border-slate-300 px-2.5 py-2 text-xs text-slate-900"
+                                  >
+                                    <option value="">همه انواع پروژه</option>
+                                    {loadedProjectTypes.map((pt) => (
+                                      <option key={pt.id} value={pt.id}>
+                                        {pt.title}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )}
+
+                              {scope !== 'PROJECT' && (
+                                <div>
+                                  <label className="block text-[11px] font-bold text-slate-800 mb-1">
+                                    فیلتر فرم خاص (اختیاری):
+                                  </label>
+                                  <select
+                                    value={trig.formId || ''}
+                                    onChange={(e) =>
+                                      updateTrig({
+                                        formId: e.target.value || null,
+                                        ...(e.target.value ? { recordKind: 'FORM', projectTypeId: null } : {}),
+                                      })
+                                    }
+                                    className="w-full rounded-lg bg-slate-50 border border-slate-300 px-2.5 py-2 text-xs text-slate-900"
+                                  >
+                                    <option value="">همه فرم‌های سازمانی</option>
+                                    {loadedForms.map((frm) => (
+                                      <option key={frm.id} value={frm.id}>
+                                        {frm.title}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )}
+
+                              <div>
+                                <label className="block text-[11px] font-bold text-slate-800 mb-1">
+                                  شرط سمت ثبت‌کننده اولیه (اختیاری):
+                                </label>
+                                <select
+                                  value={trig.creatorPositionId || ''}
+                                  onChange={(e) => updateTrig({ creatorPositionId: e.target.value || null })}
+                                  className="w-full rounded-lg bg-slate-50 border border-slate-300 px-2.5 py-2 text-xs text-slate-900"
+                                >
+                                  <option value="">همه سمت‌های ثبت‌کننده</option>
+                                  {positions.map((pos) => (
+                                    <option key={pos.id} value={pos.id}>
+                                      {pos.title}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
                             </div>
-                          </div>
-                        )}
+                          );
+                        })()}
 
                         <div className="pt-3 border-t border-slate-200 space-y-2">
                           <div className="flex items-center justify-between">
@@ -3969,18 +4082,40 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
 
                           <details className="pt-1">
                             <summary className="text-[10px] font-bold text-indigo-700 cursor-pointer select-none">
-                              فیلترهای پیشرفته (نوع پروژه / سمت اقدام‌کننده)
+                              فیلترهای پیشرفته (نوع پروژه / فرم / سمت اقدام‌کننده)
                             </summary>
                             <div className="pt-2 space-y-2">
                               <select
                                 value={rule.projectTypeId || ''}
-                                onChange={(e) => updateRule({ projectTypeId: e.target.value || null })}
+                                onChange={(e) =>
+                                  updateRule({
+                                    projectTypeId: e.target.value || null,
+                                    ...(e.target.value ? { formId: null } : {}),
+                                  })
+                                }
                                 className="w-full rounded-lg bg-white border border-slate-300 px-2 py-1 text-[11px] text-slate-800"
                               >
                                 <option value="">همه انواع پروژه</option>
                                 {loadedProjectTypes.map((pt) => (
                                   <option key={pt.id} value={pt.id}>
                                     نوع پروژه: {pt.title}
+                                  </option>
+                                ))}
+                              </select>
+                              <select
+                                value={rule.formId || ''}
+                                onChange={(e) =>
+                                  updateRule({
+                                    formId: e.target.value || null,
+                                    ...(e.target.value ? { projectTypeId: null } : {}),
+                                  })
+                                }
+                                className="w-full rounded-lg bg-white border border-slate-300 px-2 py-1 text-[11px] text-slate-800"
+                              >
+                                <option value="">همه فرم‌های سازمانی</option>
+                                {loadedForms.map((frm) => (
+                                  <option key={frm.id} value={frm.id}>
+                                    فرم: {frm.title}
                                   </option>
                                 ))}
                               </select>

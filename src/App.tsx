@@ -1560,6 +1560,8 @@ export default function App() {
               workflows={workflows}
               positions={positions}
               structures={projectStructures}
+              projectTypes={projectTypes}
+              customForms={customForms}
               users={users}
               currentUser={currentUser}
               onRefresh={refreshWorkflowsData}

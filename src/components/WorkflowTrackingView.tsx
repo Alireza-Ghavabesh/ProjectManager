@@ -3,6 +3,7 @@ import {
   Workflow,
   Position,
   User,
+  CustomForm,
   WorkflowTrackingItem,
 } from '../types';
 import { api } from '../services/api';
@@ -39,6 +40,7 @@ interface WorkflowTrackingViewProps {
   workflows: Workflow[];
   positions: Position[];
   users: User[];
+  customForms?: CustomForm[];
   currentUser: User;
   onOpenWorkflowModalByProjectId?: (projectId: string) => void;
 }
@@ -47,6 +49,7 @@ export const WorkflowTrackingView: React.FC<WorkflowTrackingViewProps> = ({
   workflows,
   positions,
   users,
+  customForms = [],
   currentUser,
   onOpenWorkflowModalByProjectId,
 }) => {
@@ -59,6 +62,8 @@ export const WorkflowTrackingView: React.FC<WorkflowTrackingViewProps> = ({
   const [personId, setPersonId] = useState('');
   const [personRole, setPersonRole] = useState<'CURRENT_ASSIGNEE' | 'CREATOR' | 'ANY'>('CURRENT_ASSIGNEE');
   const [workflowFilter, setWorkflowFilter] = useState('');
+  const [recordKindFilter, setRecordKindFilter] = useState<'' | 'PROJECT' | 'FORM'>('');
+  const [formFilter, setFormFilter] = useState('');
   const [positionFilter, setPositionFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'' | 'IN_REVIEW' | 'APPROVED' | 'NEEDS_REVISION' | 'REJECTED'>('');
   const [deadlineFilter, setDeadlineFilter] = useState<'' | 'ACTIVE' | 'EXPIRED'>('');
@@ -130,6 +135,8 @@ export const WorkflowTrackingView: React.FC<WorkflowTrackingViewProps> = ({
     setPersonId('');
     setPersonRole('CURRENT_ASSIGNEE');
     setWorkflowFilter('');
+    setRecordKindFilter('');
+    setFormFilter('');
     setPositionFilter('');
     setStatusFilter('');
     setDeadlineFilter('');
@@ -144,6 +151,8 @@ export const WorkflowTrackingView: React.FC<WorkflowTrackingViewProps> = ({
     searchQuery ||
       personId ||
       workflowFilter ||
+      recordKindFilter ||
+      formFilter ||
       positionFilter ||
       statusFilter ||
       deadlineFilter ||
@@ -188,6 +197,11 @@ export const WorkflowTrackingView: React.FC<WorkflowTrackingViewProps> = ({
       }
 
       if (workflowFilter && it.workflowId !== workflowFilter) return false;
+      if (recordKindFilter) {
+        const rk = it.recordKind === 'FORM' ? 'FORM' : 'PROJECT';
+        if (rk !== recordKindFilter) return false;
+      }
+      if (formFilter && it.formId !== formFilter) return false;
       if (
         positionFilter &&
         it.currentPositionId !== positionFilter &&
@@ -224,6 +238,8 @@ export const WorkflowTrackingView: React.FC<WorkflowTrackingViewProps> = ({
     personId,
     personRole,
     workflowFilter,
+    recordKindFilter,
+    formFilter,
     positionFilter,
     statusFilter,
     deadlineFilter,
@@ -479,8 +495,37 @@ export const WorkflowTrackingView: React.FC<WorkflowTrackingViewProps> = ({
           </div>
         </div>
 
-        {/* Row 2: Workflow, Position, Deadline, Action Filter, Sort */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        {/* Row 2: Record Kind, Workflow, Position, Deadline, Action Filter, Sort */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">
+              نوع پرونده (پروژه / فرم)
+            </label>
+            <select
+              value={formFilter ? `FORM:${formFilter}` : recordKindFilter}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v.startsWith('FORM:')) {
+                  setRecordKindFilter('FORM');
+                  setFormFilter(v.slice(5));
+                } else {
+                  setFormFilter('');
+                  setRecordKindFilter((v as '' | 'PROJECT' | 'FORM') || '');
+                }
+              }}
+              className="w-full rounded-2xl bg-slate-50 focus:bg-white border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-indigo-500"
+            >
+              <option value="">همه (پروژه‌ها و فرم‌ها)</option>
+              <option value="PROJECT">فقط پروژه‌ها</option>
+              <option value="FORM">فقط فرم‌های سازمانی</option>
+              {customForms.map((f) => (
+                <option key={f.id} value={`FORM:${f.id}`}>
+                  فرم: {f.title}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div>
             <label className="block text-[11px] font-bold text-slate-600 mb-1">
               فرآیند گردش کار

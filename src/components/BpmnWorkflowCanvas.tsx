@@ -166,8 +166,17 @@ function modeShortLabel(mode: string | undefined): string {
 }
 
 function startTriggerLabel(trigger?: WorkflowDiagramLayout['startTrigger']): string {
-  if (!trigger || trigger.event === 'PROJECT_CREATED') return 'ثبت پروژه جدید';
-  if (trigger.event === 'PROJECT_APPROVED') return 'پس از تایید پروژه';
+  const scope = trigger?.recordKind || (trigger?.formId ? 'FORM' : trigger?.projectTypeId ? 'PROJECT' : 'ALL');
+  if (!trigger || trigger.event === 'PROJECT_CREATED') {
+    if (scope === 'FORM') return 'ثبت فرم جدید';
+    if (scope === 'PROJECT') return 'ثبت پروژه جدید';
+    return 'ثبت پروژه یا فرم';
+  }
+  if (trigger.event === 'PROJECT_APPROVED') {
+    if (scope === 'FORM') return 'پس از تایید فرم';
+    if (scope === 'PROJECT') return 'پس از تایید پروژه';
+    return 'پس از تایید قبلی';
+  }
   return 'انتخاب دستی';
 }
 
