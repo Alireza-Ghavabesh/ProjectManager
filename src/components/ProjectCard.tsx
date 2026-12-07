@@ -28,6 +28,7 @@ import {
   Download,
   Database,
   FileSpreadsheet,
+  Eye,
 } from 'lucide-react';
 
 import { ProjectAttachments } from './ProjectAttachments';
@@ -44,6 +45,7 @@ interface ProjectCardProps {
   entities?: CustomEntity[];
   isExpanded?: boolean;
   onToggleExpand?: () => void;
+  onViewProject?: (project: Project) => void;
   onOpenVoteModal: (project: Project) => void;
   onOpenWorkflowModal?: (project: Project) => void;
   onEditProject?: (project: Project) => void;
@@ -59,6 +61,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
   entities = [],
   isExpanded: controlledExpanded,
   onToggleExpand,
+  onViewProject,
   onOpenVoteModal,
   onOpenWorkflowModal,
   onEditProject,
@@ -84,17 +87,23 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
   const isFormRecord = project.recordKind === 'FORM';
   const recordNoun = isFormRecord ? 'فرم' : 'پروژه';
   const isListContext = viewContext === 'project_list';
+  const canViewAllForms =
+    currentUser.role === 'ADMIN' ||
+    hasPerm(currentUser, ['forms.view_all', 'forms.manage', 'project_list.view']);
+  const isOwnFormRecord = currentUser.id === project.createdById;
   const canEditProject = isFormRecord
-    ? hasPerm(currentUser, ['forms.edit', 'projects.edit', 'project_list.edit']) ||
+    ? (hasPerm(currentUser, ['forms.edit', 'projects.edit', 'project_list.edit']) &&
+        (canViewAllForms || isOwnFormRecord || hasPerm(currentUser, ['projects.edit', 'project_list.edit']))) ||
       (hasPerm(currentUser, 'forms.submit') &&
-        currentUser.id === project.createdById &&
+        isOwnFormRecord &&
         project.status !== 'APPROVED' &&
         project.status !== 'REJECTED')
     : isListContext
     ? hasPerm(currentUser, 'project_list.edit')
     : hasPerm(currentUser, 'projects.edit');
   const canDeleteProject = isFormRecord
-    ? hasPerm(currentUser, ['forms.delete', 'project_list.delete', 'projects.delete'])
+    ? hasPerm(currentUser, ['forms.delete', 'project_list.delete', 'projects.delete']) &&
+      (canViewAllForms || isOwnFormRecord || hasPerm(currentUser, ['project_list.delete', 'projects.delete']))
     : isListContext
     ? hasPerm(currentUser, 'project_list.delete')
     : hasPerm(currentUser, 'projects.delete');
@@ -659,6 +668,18 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                 منقضی
               </span>
             )}
+
+            {isFormRecord && onViewProject && (
+              <button
+                type="button"
+                onClick={() => onViewProject(project)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 hover:border-indigo-200 text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0"
+                title="باز کردن و مشاهده جزئیات کامل فرم"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>باز کردن</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -705,8 +726,18 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
               )}
             </div>
 
-            {(canEditEffective || canDeleteProject) && (
-              <div className="flex items-center gap-1.5">
+            {((isFormRecord && onViewProject) || canEditEffective || canDeleteProject) && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {isFormRecord && onViewProject && (
+                  <button
+                    type="button"
+                    onClick={() => onViewProject(project)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>باز کردن فرم</span>
+                  </button>
+                )}
                 {canEditEffective && onEditProject && (
                   <button
                     type="button"

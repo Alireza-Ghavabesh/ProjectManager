@@ -4,6 +4,7 @@ import { api } from '../services/api';
 import { hasPerm } from '../utils/permissions';
 import { getActionBadgeMeta } from '../utils/workflowActions';
 import { ProjectAttachments } from './ProjectAttachments';
+import { FormFieldValueDisplay, extractFormFieldValue } from './DynamicFormFieldInput';
 import { 
   GitBranch, 
   CheckCircle2, 
@@ -17,7 +18,8 @@ import {
   Lock,
   Edit3,
   Paperclip,
-  ShieldCheck
+  ShieldCheck,
+  FileSpreadsheet
 } from 'lucide-react';
 
 interface WorkflowTransitionModalProps {
@@ -721,6 +723,43 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
                 </button>
               </div>
             )}
+
+          {isFormRecord && ((project.formFields && project.formFields.length > 0) || project.description) && (
+            <div className="p-3.5 rounded-2xl bg-slate-50/90 border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-teal-600" />
+                  <span>محتوای فرم ثبت‌شده{project.formTitle ? ` (${project.formTitle})` : ''}</span>
+                </span>
+                {project.creatorName && (
+                  <span className="text-[11px] font-semibold text-slate-500">
+                    ثبت‌کننده: {project.creatorName}
+                  </span>
+                )}
+              </div>
+              {project.description && (
+                <p className="text-xs text-slate-700 bg-white p-2.5 rounded-xl border border-slate-200/80 whitespace-pre-wrap leading-relaxed">
+                  {project.description}
+                </p>
+              )}
+              {project.formFields && project.formFields.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {project.formFields.map((fld) => {
+                    const val = extractFormFieldValue(project.requirements || {}, fld.id);
+                    return (
+                      <div key={fld.id} className="p-2.5 rounded-xl bg-white border border-slate-200/80 space-y-0.5">
+                        <div className="text-[10px] font-bold text-slate-500 flex items-center justify-between gap-1">
+                          <span>{fld.label}</span>
+                          {fld.unit && fld.fieldType !== 'currency' && <span>({fld.unit})</span>}
+                        </div>
+                        <FormFieldValueDisplay field={fld} value={val} />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Step Prerequisite Control Notice */}
           {!isCompletedOrRejected && requireAttachment && (

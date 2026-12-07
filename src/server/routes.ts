@@ -28,6 +28,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { pipeline } from 'stream/promises';
+import { getSystemDocumentationData } from './docsContent.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -6081,11 +6082,11 @@ apiRouter.get('/projects/:id', (req: Request, res: Response) => {
     !isFormRow || allowedFormIds === null || Boolean(projectRow.formId && allowedFormIds.has(projectRow.formId));
   const canViewAllFormSubmissions =
     currentUser.role === 'ADMIN' ||
-    hasPermission(currentUser, ['forms.view_all', 'forms.manage', 'project_list.view', 'forms.edit']);
+    hasPermission(currentUser, ['forms.view_all', 'forms.manage', 'project_list.view']);
   const canViewOwnFormSubmission = Boolean(
     isFormRow &&
       projectRow.createdById === currentUser.id &&
-      hasPermission(currentUser, ['forms.view', 'forms.view_all', 'forms.manage', 'forms.edit'])
+      hasPermission(currentUser, ['forms.view', 'forms.view_all', 'forms.manage', 'forms.edit', 'forms.delete'])
   );
   const hasSpecificFormView = Boolean(
     isFormRow && formIsAllowedForUser && (canViewAllFormSubmissions || canViewOwnFormSubmission)
@@ -6354,9 +6355,22 @@ apiRouter.put('/projects/:id', (req: Request, res: Response) => {
   }
 
   const { id } = req.params;
-  const prevProject = db.prepare('SELECT id, title, recordKind, status, majorityResult, deadline, workflowId, currentStepOrder, currentPositionId, currentTaskTitle, projectTypeId, createdById FROM projects WHERE id = ?').get(id) as any;
+  const prevProject = db.prepare('SELECT id, title, recordKind, formId, status, majorityResult, deadline, workflowId, currentStepOrder, currentPositionId, currentTaskTitle, projectTypeId, createdById FROM projects WHERE id = ?').get(id) as any;
   const isCreatorStepEdit = isUserActiveCreatorStepTurn(prevProject, currentUser.id);
-  const isFormEdit = prevProject?.recordKind === 'FORM' && hasPermission(currentUser, 'forms.edit');
+  const canViewAllFormRecords =
+    currentUser.role === 'ADMIN' ||
+    hasPermission(currentUser, ['forms.view_all', 'forms.manage', 'project_list.view', 'projects.edit', 'project_list.edit']);
+  const allowedFormIdsPut = prevProject?.recordKind === 'FORM' ? getUserAllowedFormIds(currentUser) : null;
+  const isFormAllowedPut =
+    prevProject?.recordKind !== 'FORM' ||
+    allowedFormIdsPut === null ||
+    Boolean(prevProject?.formId && allowedFormIdsPut.has(prevProject.formId));
+  const isFormEdit = Boolean(
+    prevProject?.recordKind === 'FORM' &&
+      hasPermission(currentUser, 'forms.edit') &&
+      isFormAllowedPut &&
+      (canViewAllFormRecords || prevProject.createdById === currentUser.id)
+  );
   if (!hasPermission(currentUser, ['projects.edit', 'project_list.edit']) && !isCreatorStepEdit && !isFormEdit) {
     return res.status(403).json({ error: 'شما مجاز به ویرایش این پرونده نیستید.' });
   }
@@ -6564,14 +6578,23 @@ apiRouter.delete('/projects/:id', (req: Request, res: Response) => {
     return res.status(401).json({ error: 'احراز هویت نشده است.' });
   }
   const { id } = req.params;
-  const existingRow = db.prepare('SELECT id, recordKind FROM projects WHERE id = ?').get(id) as any;
+  const existingRow = db.prepare('SELECT id, recordKind, formId, createdById FROM projects WHERE id = ?').get(id) as any;
   if (!existingRow) {
     return res.status(404).json({ error: 'پرونده مورد نظر یافت نشد.' });
   }
-  const allowed =
-    existingRow.recordKind === 'FORM'
-      ? hasPermission(currentUser, ['forms.delete', 'project_list.delete', 'projects.delete'])
-      : hasPermission(currentUser, ['projects.delete', 'project_list.delete']);
+  let allowed = false;
+  if (existingRow.recordKind === 'FORM') {
+    const hasDeletePerm = hasPermission(currentUser, ['forms.delete', 'project_list.delete', 'projects.delete']);
+    const allowedFormIdsDel = getUserAllowedFormIds(currentUser);
+    const formAllowed =
+      allowedFormIdsDel === null || Boolean(existingRow.formId && allowedFormIdsDel.has(existingRow.formId));
+    const canDeleteAllForms =
+      currentUser.role === 'ADMIN' ||
+      hasPermission(currentUser, ['forms.view_all', 'forms.manage', 'project_list.view', 'project_list.delete', 'projects.delete']);
+    allowed = Boolean(hasDeletePerm && formAllowed && (canDeleteAllForms || existingRow.createdById === currentUser.id));
+  } else {
+    allowed = hasPermission(currentUser, ['projects.delete', 'project_list.delete']);
+  }
   if (!allowed) {
     return res.status(403).json({ error: 'شما مجاز به حذف این پرونده نیستید.' });
   }
@@ -6635,7 +6658,7 @@ apiRouter.get('/attachments/:id/download', (req: Request, res: Response) => {
   // 1. If stored on disk, stream directly to response (O(1) memory for up to 10GB)
   if (att.filePath) {
     const fullPath = path.resolve(uploadsDir, att.filePath);
-    if (fs.existsSync(fullPath)) {
+    if (fullPath.startsWith(uploadsDir) && fs.existsSync(fullPath)) {
       try {
         const stat = fs.statSync(fullPath);
         res.setHeader('Content-Type', mimeType);
@@ -8680,7 +8703,7 @@ apiRouter.get('/form-submissions', (req: Request, res: Response) => {
 
   const canViewAllForms =
     currentUser.role === 'ADMIN' ||
-    hasPermission(currentUser, ['forms.view_all', 'forms.manage', 'forms.edit', 'project_list.view']);
+    hasPermission(currentUser, ['forms.view_all', 'forms.manage', 'project_list.view']);
   if (canViewAllForms) {
     return res.json({ submissions: formScoped });
   }
@@ -8929,7 +8952,13 @@ apiRouter.put('/form-submissions/:id', (req: Request, res: Response) => {
       existing.status !== 'APPROVED' &&
       existing.status !== 'REJECTED'
   );
-  const hasFullFormEdit = hasPermission(currentUser, ['forms.edit', 'projects.edit', 'project_list.edit']);
+  const canViewOrEditAllForms =
+    currentUser.role === 'ADMIN' ||
+    hasPermission(currentUser, ['forms.view_all', 'forms.manage', 'project_list.view', 'projects.edit', 'project_list.edit']);
+  const hasFullFormEdit = Boolean(
+    hasPermission(currentUser, ['forms.edit', 'projects.edit', 'project_list.edit']) &&
+      (canViewOrEditAllForms || existing.createdById === currentUser.id)
+  );
   if (!hasFullFormEdit && !isCreatorStepEdit && !canCreatorPendingEdit) {
     return res.status(403).json({ error: 'شما مجاز به ویرایش این فرم نیستید.' });
   }
@@ -9070,10 +9099,20 @@ apiRouter.delete('/form-submissions/:id', (req: Request, res: Response) => {
   }
   const { id } = req.params;
   const existing = db
-    .prepare("SELECT id FROM projects WHERE id = ? AND COALESCE(recordKind, 'PROJECT') = 'FORM'")
-    .get(id);
+    .prepare("SELECT id, formId, createdById FROM projects WHERE id = ? AND COALESCE(recordKind, 'PROJECT') = 'FORM'")
+    .get(id) as any;
   if (!existing) {
     return res.status(404).json({ error: 'فرم ثبت‌شده یافت نشد.' });
+  }
+  const allowedFormIds = getUserAllowedFormIds(currentUser);
+  if (allowedFormIds !== null && existing.formId && !allowedFormIds.has(existing.formId)) {
+    return res.status(403).json({ error: 'شما مجاز به حذف رکوردهای این فرم خاص نیستید.' });
+  }
+  const canDeleteAllForms =
+    currentUser.role === 'ADMIN' ||
+    hasPermission(currentUser, ['forms.view_all', 'forms.manage', 'project_list.view', 'project_list.delete', 'projects.delete']);
+  if (!canDeleteAllForms && existing.createdById !== currentUser.id) {
+    return res.status(403).json({ error: 'شما فقط مجاز به حذف فرم‌های ثبت‌شده توسط خودتان هستید.' });
   }
   db.prepare('DELETE FROM user_notifications WHERE projectId = ?').run(id);
   db.prepare('DELETE FROM workflow_step_approvals WHERE projectId = ?').run(id);
@@ -9084,6 +9123,61 @@ apiRouter.delete('/form-submissions/:id', (req: Request, res: Response) => {
   db.prepare('DELETE FROM projects WHERE id = ?').run(id);
   res.json({ success: true });
 });
+
+// Restricted technical documentation endpoint (exclusively for username === 'ghavabesh')
+apiRouter.get('/docs', (req: Request, res: Response) => {
+  const currentUser = getCurrentUser(req);
+  if (!currentUser) {
+    return res.status(401).json({ error: 'احراز هویت نشده است.' });
+  }
+  if (String(currentUser.username || '').trim().toLowerCase() !== 'ghavabesh') {
+    return res.status(403).json({ error: 'دسترسی به مستندات فنی سامانه فقط برای کاربر مجاز (ghavabesh) امکان‌پذیر است.' });
+  }
+
+  let appVersion = '1.2.0';
+  try {
+    const pkgRaw = fs.readFileSync(path.resolve(projectRoot, 'package.json'), 'utf-8');
+    const pkgParsed = JSON.parse(pkgRaw);
+    if (typeof pkgParsed?.version === 'string' && pkgParsed.version.trim()) {
+      appVersion = pkgParsed.version.trim();
+    }
+  } catch {}
+
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    process.argv.includes('--production') ||
+    process.argv.includes('--prod');
+
+  const tableCount = Number(
+    (
+      db
+        .prepare("SELECT count(*) as count FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .get() as any
+    )?.count || 0
+  );
+  const permissionCount = Number(
+    (db.prepare('SELECT count(*) as count FROM permissions').get() as any)?.count || 0
+  );
+  const workflowCount = Number(
+    (db.prepare('SELECT count(*) as count FROM workflows').get() as any)?.count || 0
+  );
+  const customFormCount = Number(
+    (db.prepare('SELECT count(*) as count FROM custom_forms').get() as any)?.count || 0
+  );
+
+  const docsPayload = getSystemDocumentationData({
+    appVersion,
+    nodeVersion: process.version,
+    runtimeMode: isProd ? 'production' : 'development',
+    tableCount,
+    permissionCount,
+    workflowCount,
+    customFormCount,
+  });
+
+  return res.json(docsPayload);
+});
+
 
 
 

@@ -19,6 +19,7 @@ import { CouncilChat } from './components/CouncilChat';
 import { StatsView } from './components/StatsView';
 import { SystemSettingsView } from './components/SystemSettingsView';
 import { SmsTestLab } from './components/SmsTestLab';
+import { DocsView } from './components/DocsView';
 import { LoginModal } from './components/LoginModal';
 import { OfflineIndicator } from './pwa/PWAComponents';
 import { CARTABLE_TAB_PERMISSIONS, hasAnyPerm, hasFormsTabAccess, hasPerm } from './utils/permissions';
@@ -89,6 +90,7 @@ export default function App() {
   const [workflowProject, setWorkflowProject] = useState<Project | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
+  const [viewingFormSubmission, setViewingFormSubmission] = useState<Project | null>(null);
   const [editingFormSubmission, setEditingFormSubmission] = useState<Project | null>(null);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
   const [expandedListProjectIds, setExpandedListProjectIds] = useState<Record<string, boolean>>({});
@@ -179,13 +181,15 @@ export default function App() {
     return () => window.removeEventListener('council_branding_updated', handleBrandingLiveUpdate);
   }, []);
 
-  // Secret URL routing for /testsms
+  // Secret URL routing for /testsms and /docs
   useEffect(() => {
     const checkSecretRoute = () => {
       const path = window.location.pathname.toLowerCase();
       const hash = window.location.hash.toLowerCase();
       if (path === '/testsms' || path === '/testsms/' || hash === '#testsms' || hash === '#/testsms') {
         setActiveTab('smstest');
+      } else if (path === '/docs' || path === '/docs/' || hash === '#docs' || hash === '#/docs') {
+        setActiveTab('docs');
       }
     };
 
@@ -610,7 +614,7 @@ export default function App() {
 
   // Keep activeTab pointing to a section the user actually has permission to access
   useEffect(() => {
-    if (!currentUser || activeTab === 'smstest') return;
+    if (!currentUser || activeTab === 'smstest' || activeTab === 'docs') return;
     const activeForms = customForms.filter((f) => f.isActive !== false);
     const canDesignOrManageForms = hasPerm(currentUser, ['forms.create', 'forms.manage']);
     if (activeTab === 'form_view') {
@@ -1222,6 +1226,9 @@ export default function App() {
                             [prj.id]: !prev[prj.id],
                           }))
                         }
+                        onViewProject={(p) => {
+                          if (p.recordKind === 'FORM') setViewingFormSubmission(p);
+                        }}
                         onOpenVoteModal={(p) => setVotingProject(p)}
                         onOpenWorkflowModal={(p) => setWorkflowProject(p)}
                         onEditProject={(p) => {
@@ -1471,6 +1478,9 @@ export default function App() {
                                 [prj.id]: !prev[prj.id],
                               }))
                             }
+                            onViewProject={(p) => {
+                              if (p.recordKind === 'FORM') setViewingFormSubmission(p);
+                            }}
                             onOpenVoteModal={(p) => setVotingProject(p)}
                             onOpenWorkflowModal={(p) => setWorkflowProject(p)}
                             onEditProject={(p) => {
@@ -1611,6 +1621,19 @@ export default function App() {
             <SmsTestLab />
           )}
 
+          {/* ===================== TAB: TECHNICAL DOCS (/docs - فقط برای کاربر ghavabesh) ===================== */}
+          {activeTab === 'docs' && (
+            <DocsView
+              currentUser={currentUser}
+              onBackToApp={() => {
+                if (typeof window !== 'undefined' && window.location.pathname.toLowerCase().startsWith('/docs')) {
+                  window.history.pushState(null, '', '/');
+                }
+                setActiveTab('projects');
+              }}
+            />
+          )}
+
         </main>
       </div>
 
@@ -1656,6 +1679,31 @@ export default function App() {
           onSuccess={refreshData}
           editProject={editingProject}
           workflows={workflows}
+        />
+      )}
+
+      {/* View Submitted Custom Form Modal (Read-Only) */}
+      {viewingFormSubmission && (
+        <FormSubmissionModal
+          form={customForms.find((f) => f.id === viewingFormSubmission.formId) || null}
+          editSubmission={viewingFormSubmission}
+          readOnly
+          workflows={workflows}
+          entities={customEntities}
+          currentUser={currentUser}
+          onClose={() => setViewingFormSubmission(null)}
+          onSuccess={refreshData}
+          onRefreshEntities={refreshDynamicFieldsData}
+          onSwitchToEdit={() => {
+            const target = viewingFormSubmission;
+            setViewingFormSubmission(null);
+            setEditingFormSubmission(target);
+          }}
+          onOpenWorkflow={() => {
+            const target = viewingFormSubmission;
+            setViewingFormSubmission(null);
+            setWorkflowProject(target);
+          }}
         />
       )}
 

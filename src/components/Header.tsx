@@ -25,11 +25,12 @@ import {
   AlertCircle,
   FileSpreadsheet,
   UserCog,
+  BookOpen,
 } from 'lucide-react';
 
 interface HeaderProps {
   currentUser: User;
-  activeTab: 'projects' | 'project_list' | 'forms' | 'form_view' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest';
+  activeTab: 'projects' | 'project_list' | 'forms' | 'form_view' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest' | 'docs';
   selectedFormTitle?: string;
   selectedFormDescription?: string;
   onOpenMobileMenu: () => void;
@@ -106,6 +107,8 @@ export const Header: React.FC<HeaderProps> = ({
         return { title: 'تنظیمات سامانه و مهلت ارزیابی', icon: Settings, desc: 'سیاست‌های مهلت بررسی، قفل خودکار رای‌گیری و ضوابط تمدید توسط ثبت‌کننده طرح' };
       case 'smstest':
         return { title: 'آزمایشگاه تست ارسال پیامک', icon: Settings, desc: 'ابزار زنده تست مستقیم وب‌سرویس‌های پیامک و خطایابی بدون واسطه' };
+      case 'docs':
+        return { title: 'مستندات فنی و معماری سامانه', icon: BookOpen, desc: 'معرفی فریم‌ورک‌ها، لایه‌های معماری، ساختار فایل‌ها و چرخه کار ماژول‌ها' };
       case 'stats':
         return { title: 'داشبورد و آمار تحلیلی مصوبات', icon: BarChart3, desc: 'گزارش تجمیعی آرا، مشارکت و شاخص‌های شورا' };
       default:

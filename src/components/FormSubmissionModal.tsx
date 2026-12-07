@@ -1,16 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Calendar,
+  CheckCircle2,
+  Clock,
   Coins,
+  Edit3,
+  Eye,
   FileCheck2,
   GitBranch,
+  History,
   MapPin,
   Paperclip,
   Plus,
   Send,
   Trash2,
+  User as UserIcon,
   Users,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   CustomEntity,
@@ -23,30 +31,37 @@ import {
 import { api, formatFileSize } from '../services/api';
 import { formatBudgetDisplay, formatCurrencyInput } from '../utils/formatters';
 import { hasPerm } from '../utils/permissions';
+import { getActionBadgeMeta } from '../utils/workflowActions';
 import { PersianDatePicker } from './PersianDatePicker';
-import { extractFormFieldValue, FormFieldInput } from './DynamicFormFieldInput';
+import { extractFormFieldValue, FormFieldInput, FormFieldValueDisplay } from './DynamicFormFieldInput';
 import { ProjectAttachments } from './ProjectAttachments';
 
 interface FormSubmissionModalProps {
   form?: CustomForm | null;
   editSubmission?: Project | null;
+  readOnly?: boolean;
   workflows: Workflow[];
   entities: CustomEntity[];
   currentUser: User;
   onClose: () => void;
   onSuccess: () => void;
   onRefreshEntities?: () => void;
+  onSwitchToEdit?: () => void;
+  onOpenWorkflow?: () => void;
 }
 
 export const FormSubmissionModal: React.FC<FormSubmissionModalProps> = ({
   form,
   editSubmission,
+  readOnly = false,
   workflows,
   entities,
   currentUser,
   onClose,
   onSuccess,
   onRefreshEntities,
+  onSwitchToEdit,
+  onOpenWorkflow,
 }) => {
   const effectiveFields: FormFieldDefinition[] = useMemo(() => {
     if (form?.fields && form.fields.length > 0) return form.fields;
@@ -202,6 +217,331 @@ export const FormSubmissionModal: React.FC<FormSubmissionModalProps> = ({
       setLoading(false);
     }
   };
+
+  const canViewWorkflowHistory = hasPerm(currentUser, ['workflow.history.view', 'voting.confidential.view_all']);
+
+  if (readOnly && editSubmission) {
+    const statusBadge = (() => {
+      switch (editSubmission.status) {
+        case 'APPROVED':
+          return { label: 'تایید نهایی', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200', icon: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> };
+        case 'REJECTED':
+          return { label: 'رد شده', cls: 'bg-rose-50 text-rose-800 border-rose-200', icon: <XCircle className="w-3.5 h-3.5 text-rose-600" /> };
+        case 'NEEDS_REVISION':
+          return { label: 'نیازمند اصلاح', cls: 'bg-amber-50 text-amber-900 border-amber-300', icon: <AlertTriangle className="w-3.5 h-3.5 text-amber-600" /> };
+        default:
+          return { label: 'در حال بررسی', cls: 'bg-blue-50 text-blue-800 border-blue-200', icon: <Clock className="w-3.5 h-3.5 text-blue-600" /> };
+      }
+    })();
+
+    const wfSteps = editSubmission.workflowSteps || [];
+    const wfLogs = editSubmission.workflowLogs || [];
+    const rawStepOrder = editSubmission.currentStepOrder ?? 1;
+    const isCreatorRevisionTurn = editSubmission.status === 'NEEDS_REVISION' && Number(rawStepOrder) === 0;
+    const canEditThisSubmission =
+      hasPerm(currentUser, ['forms.edit', 'projects.edit', 'project_list.edit']) ||
+      (hasPerm(currentUser, 'forms.submit') &&
+        currentUser.id === editSubmission.createdById &&
+        editSubmission.status !== 'APPROVED' &&
+        editSubmission.status !== 'REJECTED') ||
+      (isCreatorRevisionTurn && currentUser.id === editSubmission.createdById);
+
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/50 backdrop-blur-xs overflow-hidden"
+        onClick={onClose}
+      >
+        <div
+          className="w-full max-w-3xl max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] flex flex-col rounded-2xl sm:rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* Read-only Header */}
+          <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-3.5 sm:px-6 sm:py-4 border-b border-slate-200 bg-slate-50/70">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-teal-50 text-teal-600 border border-teal-200 flex items-center justify-center shrink-0">
+                <Eye className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                    {editSubmission.title}
+                  </h3>
+                  <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-lg border ${statusBadge.cls}`}>
+                    {statusBadge.icon}
+                    {statusBadge.label}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 mt-0.5">
+                  <span className="font-semibold text-teal-700">{effectiveTitle}</span>
+                  <span>·</span>
+                  <span dir="ltr" className="font-mono font-semibold text-indigo-700 tabular-nums">
+                    {editSubmission.code}
+                  </span>
+                  {editSubmission.workflowTrackingCode && (
+                    <>
+                      <span>·</span>
+                      <span dir="ltr" className="font-mono tabular-nums">
+                        کد رهگیری: {editSubmission.workflowTrackingCode}
+                      </span>
+                    </>
+                  )}
+                  {editSubmission.creatorName && (
+                    <>
+                      <span>·</span>
+                      <span className="inline-flex items-center gap-1">
+                        <UserIcon className="w-3 h-3 text-slate-400" />
+                        {editSubmission.creatorName}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition cursor-pointer shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {/* Read-only Scrollable Body */}
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-5">
+            {/* Meta strip: Location / Deadline / Budget / Created Date */}
+            {(editSubmission.location || editSubmission.deadline || editSubmission.budgetEstimated || editSubmission.createdAt) && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
+                {editSubmission.createdAt && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                    <span className="block text-[10px] font-bold text-slate-400">تاریخ ثبت</span>
+                    <span className="text-xs font-bold text-slate-800 tabular-nums mt-0.5 block">
+                      {new Date(editSubmission.createdAt).toLocaleDateString('fa-IR')}
+                    </span>
+                  </div>
+                )}
+                {editSubmission.location && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                    <span className="block text-[10px] font-bold text-slate-400 flex items-center gap-1">
+                      <MapPin className="w-3 h-3" />
+                      موقعیت / واحد
+                    </span>
+                    <span className="text-xs font-bold text-slate-800 mt-0.5 block">
+                      {editSubmission.location}
+                    </span>
+                  </div>
+                )}
+                {editSubmission.deadline && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                    <span className="block text-[10px] font-bold text-slate-400 flex items-center gap-1">
+                      <Calendar className="w-3 h-3" />
+                      مهلت بررسی
+                    </span>
+                    <span className="text-xs font-bold text-slate-800 tabular-nums mt-0.5 block">
+                      {editSubmission.deadline}
+                    </span>
+                  </div>
+                )}
+                {editSubmission.budgetEstimated && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
+                    <span className="block text-[10px] font-bold text-slate-400 flex items-center gap-1">
+                      <Coins className="w-3 h-3" />
+                      مبلغ برآوردی
+                    </span>
+                    <span className="text-xs font-bold text-slate-800 tabular-nums mt-0.5 block">
+                      {formatBudgetDisplay(editSubmission.budgetEstimated)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Submitted Custom Fields */}
+            {effectiveFields.length > 0 && (
+              <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-slate-800">
+                    اطلاعات و فیلدهای ثبت‌شده فرم
+                  </span>
+                  <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                    {effectiveFields.length} فیلد
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {effectiveFields.map((fld) => {
+                    const isWide =
+                      fld.fieldType === 'textarea' ||
+                      fld.fieldType === 'entity' ||
+                      fld.fieldType === 'multiselect' ||
+                      fld.fieldType === 'entity_multiselect';
+                    const val = extractFormFieldValue(requirements, fld.id);
+                    return (
+                      <div
+                        key={fld.id}
+                        className={`p-3 rounded-xl bg-white border border-slate-200/90 space-y-1 ${isWide ? 'md:col-span-2' : ''}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-slate-500">{fld.label}</span>
+                          {fld.unit && fld.fieldType !== 'currency' && (
+                            <span className="text-[10px] text-slate-400">{fld.unit}</span>
+                          )}
+                        </div>
+                        <FormFieldValueDisplay field={fld} value={val} entities={entities} />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Description */}
+            {editSubmission.description && (
+              <div className="p-4 rounded-2xl bg-slate-50/80 border border-slate-200 space-y-1.5">
+                <span className="block text-xs font-extrabold text-slate-800">توضیحات تکمیلی</span>
+                <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
+                  {editSubmission.description}
+                </p>
+              </div>
+            )}
+
+            {/* Workflow Status & Roadmap */}
+            {(wfSteps.length > 0 || editSubmission.workflowTitle) && (
+              <div className="p-4 rounded-2xl bg-indigo-50/50 border border-indigo-200/80 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-extrabold text-indigo-950 flex items-center gap-1.5">
+                    <GitBranch className="w-4 h-4 text-indigo-600" />
+                    <span>وضعیت در گردش کار: {editSubmission.workflowTitle || 'گردش کار'}</span>
+                  </span>
+                  {editSubmission.currentTaskTitle &&
+                    editSubmission.status !== 'APPROVED' &&
+                    editSubmission.status !== 'REJECTED' && (
+                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-lg bg-white border border-indigo-200 text-indigo-800">
+                        مرحله فعلی: {editSubmission.currentTaskTitle}
+                      </span>
+                    )}
+                </div>
+
+                {wfSteps.length > 0 && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {wfSteps.map((st, idx) => {
+                      const isPast =
+                        !isCreatorRevisionTurn &&
+                        (editSubmission.status === 'APPROVED' || rawStepOrder > st.stepOrder);
+                      const isCurrent =
+                        !isCreatorRevisionTurn &&
+                        editSubmission.status !== 'APPROVED' &&
+                        editSubmission.status !== 'REJECTED' &&
+                        rawStepOrder === st.stepOrder;
+                      const posText =
+                        st.config?.assigneeMode === 'CREATOR'
+                          ? 'ثبت‌کننده اولیه'
+                          : st.positions && st.positions.length > 0
+                          ? st.positions.map((p) => p.title).join('، ')
+                          : st.positionTitle || 'سمت سازمانی';
+                      return (
+                        <div
+                          key={st.id}
+                          className={`p-2.5 rounded-xl border text-center ${
+                            isCurrent
+                              ? 'bg-blue-50 border-blue-400 text-blue-900'
+                              : isPast
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                              : 'bg-white border-slate-200 text-slate-400'
+                          }`}
+                        >
+                          <div className="text-[10px] font-bold tabular-nums mb-0.5">
+                            {isPast ? '✓ تکمیل‌شده' : isCurrent ? '● مرحله جاری' : `گام ${idx + 1}`}
+                          </div>
+                          <div className="text-xs font-bold text-slate-900 truncate">{st.title}</div>
+                          <div className="text-[10px] text-slate-500 truncate mt-0.5">{posText}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {canViewWorkflowHistory && wfLogs.length > 0 && (
+                  <div className="pt-2 border-t border-indigo-200/70 space-y-2">
+                    <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                      <History className="w-3.5 h-3.5 text-indigo-600" />
+                      تاریخچه اقدامات و ارجاعات ({wfLogs.length})
+                    </span>
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                      {wfLogs.map((l) => {
+                        const actionMeta = getActionBadgeMeta(l.action);
+                        return (
+                          <div key={l.id} className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs">
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                                <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full border ${actionMeta.badgeClass}`}>
+                                  {actionMeta.label}
+                                </span>
+                                <span>{l.fromUserName || 'کاربر'}</span>
+                              </span>
+                              <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
+                                {new Date(l.createdAt).toLocaleDateString('fa-IR')}
+                              </span>
+                            </div>
+                            {l.comment && <p className="text-[11px] text-slate-600 mt-1">{l.comment}</p>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Attachments (Downloadable) */}
+            {showAttachments && (
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
+                <ProjectAttachments
+                  projectId={editSubmission.id}
+                  projectTitle={editSubmission.title}
+                  attachments={editSubmission.attachments || []}
+                  canManage={false}
+                  onAttachmentChange={onSuccess}
+                  compact
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Read-only Sticky Footer */}
+          <div className="shrink-0 px-4 py-3.5 sm:px-6 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2.5 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap">
+              {canEditThisSubmission && onSwitchToEdit && (
+                <button
+                  type="button"
+                  onClick={onSwitchToEdit}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-bold transition cursor-pointer"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>ویرایش فرم</span>
+                </button>
+              )}
+              {editSubmission.isMyWorkflowTurn && onOpenWorkflow && (
+                <button
+                  type="button"
+                  onClick={onOpenWorkflow}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition cursor-pointer"
+                >
+                  <GitBranch className="w-3.5 h-3.5" />
+                  <span>بررسی و ارجاع در گردش کار</span>
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer mr-auto"
+            >
+              بستن
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

@@ -56,12 +56,13 @@ export const SingleFormWorkspace: React.FC<SingleFormWorkspaceProps> = ({
   const canSubmit = hasPerm(currentUser, 'forms.submit');
   const canViewAll =
     currentUser.role === 'ADMIN' ||
-    hasPerm(currentUser, ['forms.view_all', 'forms.manage', 'forms.edit', 'project_list.view']);
+    hasPerm(currentUser, ['forms.view_all', 'forms.manage', 'project_list.view']);
   const canViewOwn = !canViewAll && hasPerm(currentUser, 'forms.view');
   const canSeeSubmissionsList = canViewAll || canViewOwn || hasPerm(currentUser, 'forms.delete');
 
   // List & filter state (used when canSeeSubmissionsList is true)
   const [fillModalOpen, setFillModalOpen] = useState(false);
+  const [viewingSubmission, setViewingSubmission] = useState<Project | null>(null);
   const [editingSubmission, setEditingSubmission] = useState<Project | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -673,6 +674,7 @@ export const SingleFormWorkspace: React.FC<SingleFormWorkspaceProps> = ({
               onToggleExpand={() =>
                 setExpandedIds((prev) => ({ ...prev, [sub.id]: !prev[sub.id] }))
               }
+              onViewProject={(item) => setViewingSubmission(item)}
               onOpenVoteModal={onOpenVoteModal}
               onOpenWorkflowModal={onOpenWorkflowModal}
               onEditProject={(item) => setEditingSubmission(item)}
@@ -693,6 +695,30 @@ export const SingleFormWorkspace: React.FC<SingleFormWorkspaceProps> = ({
           onClose={() => setFillModalOpen(false)}
           onSuccess={onRefreshData}
           onRefreshEntities={onRefreshData}
+        />
+      )}
+
+      {viewingSubmission && (
+        <FormSubmissionModal
+          form={form}
+          editSubmission={viewingSubmission}
+          readOnly
+          workflows={workflows}
+          entities={entities}
+          currentUser={currentUser}
+          onClose={() => setViewingSubmission(null)}
+          onSuccess={onRefreshData}
+          onRefreshEntities={onRefreshData}
+          onSwitchToEdit={() => {
+            const target = viewingSubmission;
+            setViewingSubmission(null);
+            setEditingSubmission(target);
+          }}
+          onOpenWorkflow={() => {
+            const target = viewingSubmission;
+            setViewingSubmission(null);
+            onOpenWorkflowModal(target);
+          }}
         />
       )}
 

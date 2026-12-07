@@ -1521,6 +1521,17 @@ class ApiService {
       throw new Error(data.error || 'خطا در حذف فرم ثبت‌شده');
     }
   }
+
+  async getDocs(): Promise<any> {
+    const res = await fetch('/api/docs', {
+      headers: this.getAuthHeader(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'شما مجاز به مشاهده مستندات فنی نیستید.');
+    }
+    return data;
+  }
 }
 
 export function fileToBase64(file: File): Promise<string> {

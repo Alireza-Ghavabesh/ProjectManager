@@ -19,7 +19,7 @@ import {
   FileSpreadsheet
 } from 'lucide-react';
 
-export type AppTabKey = 'projects' | 'project_list' | 'forms' | 'form_view' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest';
+export type AppTabKey = 'projects' | 'project_list' | 'forms' | 'form_view' | 'fields' | 'structures' | 'workflows' | 'users' | 'org' | 'chat' | 'stats' | 'settings' | 'smstest' | 'docs';
 
 interface SidebarProps {
   currentUser: User;
@@ -419,8 +419,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
         </div>
 
-        {/* Bottom Actions: Logout */}
-        <div className="p-3 border-t border-slate-100 bg-slate-50/60 space-y-2 shrink-0">
+        {/* Bottom Actions: Logout & subtle version */}
+        <div className="pt-3 px-3 pb-1.5 border-t border-slate-100 bg-slate-50/60 space-y-1.5 shrink-0">
 
           <button
             onClick={onLogout}
@@ -434,6 +434,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <LogOut className="w-4 h-4" />
             {!collapsed && <span>خروج از کارتابل</span>}
           </button>
+
+          <div
+            className={`flex items-center ${collapsed ? 'justify-center' : 'justify-end'} px-0.5`}
+          >
+            <span
+              dir="ltr"
+              title={`نسخه ${typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0'}`}
+              className="text-[9px] font-mono leading-none text-slate-300 hover:text-slate-400 transition-colors select-text"
+            >
+              v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0'}
+            </span>
+          </div>
         </div>
 
       </aside>

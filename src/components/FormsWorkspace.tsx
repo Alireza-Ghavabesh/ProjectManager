@@ -86,7 +86,7 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
   const canSeeBuilder = canCreateForm || canManage;
   const canViewAllSubmissions =
     currentUser.role === 'ADMIN' ||
-    hasPerm(currentUser, ['forms.view_all', 'forms.manage', 'forms.edit', 'project_list.view']);
+    hasPerm(currentUser, ['forms.view_all', 'forms.manage', 'project_list.view']);
   const canViewSubmissions =
     canViewAllSubmissions || hasPerm(currentUser, ['forms.view', 'forms.delete']);
 
@@ -106,8 +106,9 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
     }
   }, [subTab, canSubmit, canViewSubmissions, canSeeBuilder]);
 
-  // Active modals for filling / editing form submissions
+  // Active modals for filling / viewing / editing form submissions
   const [selectedFormToFill, setSelectedFormToFill] = useState<CustomForm | null>(null);
+  const [viewingSubmission, setViewingSubmission] = useState<Project | null>(null);
   const [editingSubmission, setEditingSubmission] = useState<Project | null>(null);
 
   // Submissions list filters
@@ -457,6 +458,15 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
     );
   }, [editingSubmission, allFormsAdmin, forms]);
 
+  const matchedViewForm = useMemo(() => {
+    if (!viewingSubmission?.formId) return null;
+    return (
+      allFormsAdmin.find((f) => f.id === viewingSubmission.formId) ||
+      forms.find((f) => f.id === viewingSubmission.formId) ||
+      null
+    );
+  }, [viewingSubmission, allFormsAdmin, forms]);
+
   return (
     <div className="space-y-5">
       {/* Top Sub-Tab Navigation Bar */}
@@ -734,6 +744,7 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
                   onToggleExpand={() =>
                     setExpandedIds((prev) => ({ ...prev, [sub.id]: !prev[sub.id] }))
                   }
+                  onViewProject={(item) => setViewingSubmission(item)}
                   onOpenVoteModal={onOpenVoteModal}
                   onOpenWorkflowModal={onOpenWorkflowModal}
                   onEditProject={(item) => setEditingSubmission(item)}
@@ -1327,6 +1338,30 @@ export const FormsWorkspace: React.FC<FormsWorkspaceProps> = ({
           onClose={() => setSelectedFormToFill(null)}
           onSuccess={onRefreshData}
           onRefreshEntities={onRefreshData}
+        />
+      )}
+
+      {viewingSubmission && (
+        <FormSubmissionModal
+          form={matchedViewForm}
+          editSubmission={viewingSubmission}
+          readOnly
+          workflows={workflows}
+          entities={entities}
+          currentUser={currentUser}
+          onClose={() => setViewingSubmission(null)}
+          onSuccess={onRefreshData}
+          onRefreshEntities={onRefreshData}
+          onSwitchToEdit={() => {
+            const target = viewingSubmission;
+            setViewingSubmission(null);
+            setEditingSubmission(target);
+          }}
+          onOpenWorkflow={() => {
+            const target = viewingSubmission;
+            setViewingSubmission(null);
+            onOpenWorkflowModal(target);
+          }}
         />
       )}
 
