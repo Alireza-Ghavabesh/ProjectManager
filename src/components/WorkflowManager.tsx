@@ -71,6 +71,8 @@ import {
   Paperclip,
   ShieldCheck,
   Copy,
+  FileSpreadsheet,
+  FolderKanban,
 } from 'lucide-react';
 
 interface WorkflowManagerProps {
@@ -1346,6 +1348,24 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                         const scope =
                           triggerObj?.recordKind ||
                           (triggerObj?.formId ? 'FORM' : triggerObj?.projectTypeId ? 'PROJECT' : 'ALL');
+                        const scopeBadge =
+                          scope === 'FORM'
+                            ? {
+                                label: 'مخصوص فرم‌ها',
+                                cls: 'bg-teal-50 text-teal-800 border-teal-200',
+                                icon: <FileSpreadsheet className="w-3 h-3 text-teal-600" />,
+                              }
+                            : scope === 'PROJECT'
+                            ? {
+                                label: 'مخصوص پروژه‌ها',
+                                cls: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+                                icon: <FolderKanban className="w-3 h-3 text-indigo-600" />,
+                              }
+                            : {
+                                label: 'پروژه و فرم',
+                                cls: 'bg-slate-100 text-slate-700 border-slate-200',
+                                icon: <Layers className="w-3 h-3 text-slate-600" />,
+                              };
                         const trigLbl =
                           trig === 'PROJECT_APPROVED'
                             ? scope === 'FORM'
@@ -1361,10 +1381,16 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                             ? 'شروع: ثبت پروژه جدید'
                             : 'شروع: ثبت پروژه یا فرم';
                         return (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-700 border border-slate-200">
-                            <Zap className="w-3 h-3 text-indigo-600" />
-                            {trigLbl}
-                          </span>
+                          <>
+                            <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-lg border ${scopeBadge.cls}`}>
+                              {scopeBadge.icon}
+                              {scopeBadge.label}
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-700 border border-slate-200">
+                              <Zap className="w-3 h-3 text-indigo-600" />
+                              {trigLbl}
+                            </span>
+                          </>
                         );
                       })()}
                     </div>
@@ -1661,6 +1687,122 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                     />
                     <span>پیش‌فرض سیستم</span>
                   </label>
+
+                  {/* Prominent Project vs Form Scope Segmented Toggle */}
+                  {(() => {
+                    const st = diagramLayout.startTrigger || { event: 'PROJECT_CREATED' as const };
+                    const activeScope: 'ALL' | 'PROJECT' | 'FORM' =
+                      st.recordKind || (st.formId ? 'FORM' : st.projectTypeId ? 'PROJECT' : 'ALL');
+                    const setScope = (nextScope: 'ALL' | 'PROJECT' | 'FORM') => {
+                      setDiagramLayout((prev) => ({
+                        ...prev,
+                        startTrigger: {
+                          ...(prev.startTrigger || { event: 'PROJECT_CREATED' }),
+                          recordKind: nextScope,
+                          projectTypeId: nextScope === 'FORM' ? null : prev.startTrigger?.projectTypeId || null,
+                          formId: nextScope === 'PROJECT' ? null : prev.startTrigger?.formId || null,
+                        },
+                      }));
+                    };
+                    return (
+                      <div className="inline-flex items-center gap-1.5 flex-wrap">
+                        <div
+                          className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200"
+                          title="مشخص کنید این گردش کار روی پروژه‌ها اجرا شود، فرم‌ها یا هر دو"
+                        >
+                          <span className="px-2 text-[10px] font-extrabold text-slate-500 hidden xl:inline">هدف:</span>
+                          <button
+                            type="button"
+                            onClick={() => setScope('PROJECT')}
+                            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                              activeScope === 'PROJECT'
+                                ? 'bg-indigo-600 text-white shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            <FolderKanban className="w-3 h-3" />
+                            <span>فقط پروژه</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setScope('FORM')}
+                            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                              activeScope === 'FORM'
+                                ? 'bg-teal-600 text-white shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            <FileSpreadsheet className="w-3 h-3" />
+                            <span>فقط فرم</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setScope('ALL')}
+                            className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                              activeScope === 'ALL'
+                                ? 'bg-slate-800 text-white shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            <Layers className="w-3 h-3" />
+                            <span>هر دو</span>
+                          </button>
+                        </div>
+
+                        {activeScope === 'FORM' && loadedForms.length > 0 && (
+                          <select
+                            value={st.formId || ''}
+                            onChange={(e) =>
+                              setDiagramLayout((prev) => ({
+                                ...prev,
+                                startTrigger: {
+                                  ...(prev.startTrigger || { event: 'PROJECT_CREATED' }),
+                                  recordKind: 'FORM',
+                                  formId: e.target.value || null,
+                                  projectTypeId: null,
+                                },
+                              }))
+                            }
+                            className="rounded-lg bg-teal-50 border border-teal-200 px-2 py-1.5 text-[11px] font-bold text-teal-900 max-w-[160px]"
+                            title="فرم متصل (اختیاری)"
+                          >
+                            <option value="">همه فرم‌ها</option>
+                            {loadedForms.map((frm) => (
+                              <option key={frm.id} value={frm.id}>
+                                فرم: {frm.title}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+
+                        {activeScope === 'PROJECT' && loadedProjectTypes.length > 0 && (
+                          <select
+                            value={st.projectTypeId || ''}
+                            onChange={(e) =>
+                              setDiagramLayout((prev) => ({
+                                ...prev,
+                                startTrigger: {
+                                  ...(prev.startTrigger || { event: 'PROJECT_CREATED' }),
+                                  recordKind: 'PROJECT',
+                                  projectTypeId: e.target.value || null,
+                                  formId: null,
+                                },
+                              }))
+                            }
+                            className="rounded-lg bg-indigo-50 border border-indigo-200 px-2 py-1.5 text-[11px] font-bold text-indigo-900 max-w-[160px]"
+                            title="نوع پروژه (اختیاری)"
+                          >
+                            <option value="">همه انواع پروژه</option>
+                            {loadedProjectTypes.map((pt) => (
+                              <option key={pt.id} value={pt.id}>
+                                نوع: {pt.title}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   <button
                     type="button"

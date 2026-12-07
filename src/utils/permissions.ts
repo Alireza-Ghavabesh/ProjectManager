@@ -21,17 +21,34 @@ export const FORMS_TAB_LEAF_PERMISSIONS = [
   'forms.delete',
 ];
 
+export const PROJECT_ACCESS_PERMISSIONS = [
+  'projects.view',
+  'projects.cartable.view',
+  'projects.create',
+  'projects.edit',
+  'projects.delete',
+  'projects.workflow.forward',
+  'voting.cast',
+  'voting.confidential.view_all',
+  'project_list.view',
+];
+
 export const CARTABLE_TAB_PERMISSIONS = [
   'projects.view',
   'projects.cartable.view',
   'projects.create',
   'projects.edit',
   'projects.delete',
+  'projects.workflow.forward',
   'workflow.forward',
   'voting.cast',
   'voting.confidential.view_all',
   'forms.cartable_approve',
 ];
+
+export function hasProjectAccess(user: User | null | undefined): boolean {
+  return hasPerm(user, PROJECT_ACCESS_PERMISSIONS);
+}
 
 export function hasPerm(user: User | null | undefined, code: string | string[]): boolean {
   if (!user) return false;

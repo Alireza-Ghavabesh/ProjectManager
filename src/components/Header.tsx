@@ -80,7 +80,7 @@ export const Header: React.FC<HeaderProps> = ({
   const getTabInfo = () => {
     switch (activeTab) {
       case 'projects':
-        return { title: 'کارتابل پروژه‌های من', icon: Layers, desc: 'فقط پروژه‌هایی که در گردش کار یا رای‌گیری به شما ارجاع شده و نیازمند اقدام شما هستند' };
+        return { title: 'کارتابل گردش کار', icon: Layers, desc: 'پرونده‌ها و فرم‌هایی که هم‌اکنون در گردش کار یا ارزیابی به شما ارجاع شده و نیازمند اقدام شما هستند' };
       case 'project_list':
         return { title: 'فهرست جامع پروژه‌ها', icon: FolderKanban, desc: 'مشاهده کل پروژه‌های ثبت‌شده در سامانه، جستجو، فیلتر وضعیت و مدیریت پرونده‌ها' };
       case 'forms':

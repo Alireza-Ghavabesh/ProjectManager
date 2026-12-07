@@ -83,11 +83,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Structured menu items with granular CRUD permission gating
   const menuGroups = [
     {
-      groupTitle: 'پروژه‌ها و کارتابل شورا',
+      groupTitle: 'کارتابل و پرونده‌ها',
       items: [
         {
           id: 'projects' as const,
-          title: 'کارتابل پروژه‌ها',
+          title: 'کارتابل گردش کار',
           shortTitle: 'کارتابل',
           icon: Layers,
           badge: myTurnCount > 0 ? `${myTurnCount} نوبت شما` : pendingVotesCount > 0 ? `${pendingVotesCount} در انتظار` : null,

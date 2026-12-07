@@ -743,6 +743,7 @@ export default function App() {
   const canViewCartable = hasPerm(currentUser, [
     'projects.view',
     'projects.cartable.view',
+    'projects.workflow.forward',
     'workflow.forward',
     'forms.cartable_approve',
   ]);
@@ -1023,10 +1024,10 @@ export default function App() {
                 <div>
                   <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
                     <Layers className="w-5 h-5 text-indigo-600" />
-                    کارتابل شخصی من
+                    کارتابل گردش کار
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    فقط پروژه‌هایی که هم‌اکنون در گردش کار یا رای‌گیری به شما مربوط و ارجاع شده‌اند در این بخش نمایش داده می‌شوند
+                    پرونده‌ها و فرم‌هایی که هم‌اکنون در گردش کار یا ارزیابی به نوبت شما ارجاع شده‌اند در این بخش نمایش داده می‌شوند
                   </p>
                 </div>
 
@@ -1060,7 +1061,7 @@ export default function App() {
                 <div className="relative flex-1 max-w-md">
                   <input
                     type="text"
-                    placeholder="جستجو در نام پروژه، کد رهگیری، نوع ساختار..."
+                    placeholder="جستجو در عنوان، کد رهگیری، نام فرم یا نوع..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     className="w-full rounded-2xl bg-white border border-slate-200 px-4 py-2.5 pr-10 text-xs sm:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition shadow-xs"
@@ -1126,12 +1127,12 @@ export default function App() {
                   <h3 className="text-base font-bold text-slate-800">
                     {canCreateProject
                       ? 'حساب کاربری شما برای ثبت پروژه جدید تنظیم شده است'
-                      : 'شما مجوز مشاهده پروژه‌های کارتابل را ندارید'}
+                      : 'موردی در کارتابل گردش کار شما برای نمایش وجود ندارد'}
                   </h3>
                   <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
                     {canCreateProject
-                      ? 'می‌توانید از دکمه زیر طرح جدید ثبت کنید تا وارد گردش کار شود. اگر لازم است سایر پروژه‌های ارجاع‌شده به شما نمایش داده شوند، دسترسی «نمایش فقط پروژه‌های کارتابل من» یا «تایید و ارجاع در مراحل گردش کار» را فعال نمایید.'
-                      : 'برای مشاهده پروژه‌های ارجاع‌شده به خودتان، دسترسی «نمایش فقط پروژه‌های کارتابل من» یا «تایید و ارجاع در مراحل گردش کار» کافی است.'}
+                      ? 'می‌توانید از دکمه زیر طرح جدید ثبت کنید تا وارد گردش کار شود. اگر لازم است سایر پرونده‌های ارجاع‌شده به شما نمایش داده شوند، دسترسی «نمایش فقط پروژه‌های کارتابل من» یا «انجام گردش کار» را فعال نمایید.'
+                      : 'هر فرم یا پروژه‌ای که در گردش کار به سمت یا نام شما ارجاع شود در این کارتابل قرار می‌گیرد.'}
                   </p>
                   {canCreateProject && (
                     <div className="pt-1">
@@ -1153,12 +1154,12 @@ export default function App() {
                   <Layers className="w-12 h-12 text-slate-300 mx-auto" />
                   <h3 className="text-base font-bold text-slate-800">
                     {projects.length === 0
-                      ? 'در حال حاضر پروژه‌ای در کارتابل شما نیست'
-                      : 'پروژه‌ای با این مشخصات در کارتابل یافت نشد'}
+                      ? 'در حال حاضر موردی در کارتابل گردش کار شما نیست'
+                      : 'موردی با این مشخصات در کارتابل گردش کار یافت نشد'}
                   </h3>
                   <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
                     {projects.length === 0
-                      ? 'هر پروژه‌ای که در گردش کار به سمت یا نام شما ارجاع شود (یا جهت اصلاح به شما بازگردد) به‌صورت خودکار در اینجا نمایش داده خواهد شد.'
+                      ? 'هر فرم یا پروژه‌ای که در گردش کار به سمت یا نام شما ارجاع شود (یا جهت اصلاح به شما بازگردد) به‌صورت خودکار در اینجا نمایش داده خواهد شد.'
                       : `می‌توانید فیلترهای جستجو را تغییر دهید${canCreateProject ? ' یا پروژه جدیدی ثبت فرمایید.' : '.'}`}
                   </p>
                   {projects.length === 0 && canCreateProject && (
@@ -1180,7 +1181,7 @@ export default function App() {
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2 px-1">
                     <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
-                      نمایش {filteredProjects.length} پروژه در کارتابل شما (برای مشاهده جزئیات، فایل‌ها و اقدام روی هر ردیف کلیک کنید)
+                      نمایش {filteredProjects.length} مورد در کارتابل گردش کار شما (برای مشاهده جزئیات، فایل‌ها و اقدام روی هر ردیف کلیک کنید)
                     </span>
                     <button
                       type="button"
@@ -1203,10 +1204,10 @@ export default function App() {
                   </div>
 
                   <div className="hidden lg:grid lg:grid-cols-12 gap-3 px-4 py-2 rounded-xl bg-slate-100/80 border border-slate-200/80 text-[11px] font-bold text-slate-600">
-                    <div className="lg:col-span-5">عنوان و کد پروژه</div>
+                    <div className="lg:col-span-5">عنوان و کد پرونده / فرم</div>
                     <div className="lg:col-span-2">مرحله گردش کار</div>
                     <div className="lg:col-span-2">وضعیت و مشارکت</div>
-                    <div className="lg:col-span-1">مهلت و برآورد</div>
+                    <div className="lg:col-span-1">مهلت و اطلاعات</div>
                     <div className="lg:col-span-2 text-left">اقدام سریع</div>
                   </div>
 

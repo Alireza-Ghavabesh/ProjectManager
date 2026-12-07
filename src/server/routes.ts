@@ -296,22 +296,40 @@ function canAccessFormsWorkspace(user: any): boolean {
   );
 }
 
+function hasProjectCartableAccess(user: any): boolean {
+  if (!user) return false;
+  if (user.role === 'ADMIN') return true;
+  return hasPermission(user, [
+    'projects.view',
+    'projects.cartable.view',
+    'projects.create',
+    'projects.edit',
+    'projects.delete',
+    'projects.workflow.forward',
+    'voting.cast',
+    'voting.confidential.view_all',
+    'project_list.view',
+  ]);
+}
+
+function hasFormCartableAccess(user: any): boolean {
+  if (!user) return false;
+  if (user.role === 'ADMIN') return true;
+  return (
+    hasPermission(user, [
+      'forms.cartable_approve',
+      'forms.view',
+      'forms.submit',
+      'forms.view_all',
+      'forms.manage',
+      'workflow.forward',
+    ]) || hasAnySpecificFormPerm(user)
+  );
+}
+
 function hasFormCartableOnlyMode(user: any): boolean {
   if (!user || user.role === 'ADMIN') return false;
-  return (
-    hasPermission(user, 'forms.cartable_approve') &&
-    !hasPermission(user, [
-      'projects.view',
-      'projects.cartable.view',
-      'projects.create',
-      'projects.edit',
-      'projects.delete',
-      'workflow.forward',
-      'voting.cast',
-      'voting.confidential.view_all',
-      'project_list.view',
-    ])
-  );
+  return hasFormCartableAccess(user) && !hasProjectCartableAccess(user);
 }
 
 // Majority calculator helper
@@ -800,17 +818,9 @@ apiRouter.post('/auth/mobile/verify-otp', (req: Request, res: Response) => {
         VALUES (?, ?, ?, ?, 'COUNCIL', NULL, ?, ?, 0, ?)
       `).run(newId, baseUsername, randomPassword, cleanName, avatar, normalizedPhone, createdAt);
 
-      const assignedGroups = assignDefaultGroupsToUser(newId);
-      // Do NOT auto-grant forms/form-builder permissions on signup.
-      // Permissions come strictly from the configured default group(s);
-      // only fall back to empty personal cartable if no default group is configured.
-      if (assignedGroups.length === 0) {
-        const insertPerm = db.prepare(
-          'INSERT OR IGNORE INTO user_permissions (userId, permissionCode) VALUES (?, ?)'
-        );
-        insertPerm.run(newId, 'projects');
-        insertPerm.run(newId, 'projects.cartable.view');
-      }
+      assignDefaultGroupsToUser(newId);
+      // Do NOT auto-grant project cartable or form permissions on signup.
+      // Permissions come strictly from configured default group(s) or explicit admin assignment.
     });
     createTx();
 
@@ -1241,15 +1251,8 @@ apiRouter.post('/users', (req: Request, res: Response) => {
         createdAt
       );
 
-      // Auto-assign configured default user groups from system settings
-      const assignedGroups = assignDefaultGroupsToUser(id);
-
-      // Only add baseline personal cartable fallback when user has neither default groups nor a primary position
-      if (effectiveRole !== 'ADMIN' && assignedGroups.length === 0 && !positionId) {
-        const insertPerm = db.prepare('INSERT OR IGNORE INTO user_permissions (userId, permissionCode) VALUES (?, ?)');
-        insertPerm.run(id, 'projects');
-        insertPerm.run(id, 'projects.cartable.view');
-      }
+      // Auto-assign configured default user groups from system settings (no forced project cartable grant)
+      assignDefaultGroupsToUser(id);
     });
     tx();
 
@@ -3205,19 +3208,23 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
     !isCreatorRevisionState && activeStepConfig?.assigneeMode === 'CREATOR' && isCreatorUser
   );
 
+  const isFormRecord = project.recordKind === 'FORM';
   const hasFormCartableApproveTurn = Boolean(
-    project.recordKind === 'FORM' &&
+    isFormRecord &&
       hasPermission(currentUser, 'forms.cartable_approve') &&
       isUserActiveWorkflowStepAssignee(project, currentUser).isAssignee
   );
+  const canForwardCurrentRecord = isFormRecord
+    ? hasPermission(currentUser, 'workflow.forward') || hasFormCartableApproveTurn
+    : hasPermission(currentUser, 'projects.workflow.forward') ||
+      (hasPermission(currentUser, 'workflow.forward') && hasProjectCartableAccess(currentUser));
 
   if (
-    !hasPermission(currentUser, 'workflow.forward') &&
-    !hasFormCartableApproveTurn &&
+    !canForwardCurrentRecord &&
     !(isCreatorRevisionState && isCreatorUser) &&
     !isCreatorAssignedStepTurn
   ) {
-    return res.status(403).json({ error: 'شما مجاز به ارجاع در گردش کار نیستید.' });
+    return res.status(403).json({ error: 'شما مجاز به ارجاع در این گردش کار نیستید.' });
   }
 
   const now = new Date().toISOString();
@@ -6064,25 +6071,21 @@ apiRouter.get('/projects', (req: Request, res: Response) => {
   }
 
   const canCastVote = hasPermission(currentUser, 'voting.cast');
-  const formCartableOnly = hasFormCartableOnlyMode(currentUser);
+  const canSeeProjectCartable = hasProjectCartableAccess(currentUser);
+  const canSeeFormCartable = hasFormCartableAccess(currentUser);
   const cartableOnly = result.filter((p) => {
-    if (formCartableOnly) {
-      return p.recordKind === 'FORM' && Boolean(p.isMyWorkflowTurn);
+    if (p.recordKind === 'FORM') {
+      return canSeeFormCartable && Boolean(p.isMyWorkflowTurn);
     }
+    if (!canSeeProjectCartable) return false;
     if (p.isMyWorkflowTurn) return true;
-    if (!p.hasWorkflow && p.recordKind !== 'FORM' && (canCastVote || p.hasVoted)) return true;
+    if (!p.hasWorkflow && (canCastVote || p.hasVoted)) return true;
     return false;
   });
   const hasScopedCartableAccess =
-    hasPermission(currentUser, [
-      'projects.view',
-      'projects.cartable.view',
-      'workflow.forward',
-      'voting.cast',
-      'forms.view',
-      'forms.submit',
-      'forms.cartable_approve',
-    ]) || cartableOnly.length > 0;
+    canSeeProjectCartable ||
+    hasPermission(currentUser, ['workflow.forward', 'forms.cartable_approve']) ||
+    cartableOnly.length > 0;
   return res.json({
     projects: cartableOnly,
     scope: 'cartable',
@@ -6133,13 +6136,20 @@ apiRouter.get('/projects/:id', (req: Request, res: Response) => {
   const hasSpecificFormView = Boolean(
     isFormRow && formIsAllowedForUser && (canViewAllFormSubmissions || canViewOwnFormSubmission)
   );
-  const canAccess = formCartableOnly
-    ? Boolean((isFormRow && enriched.isMyWorkflowTurn) || hasSpecificFormView)
+  const canAccess = !isFormRow
+    ? currentUser.role === 'ADMIN' ||
+      (hasProjectCartableAccess(currentUser) &&
+        (hasPermission(currentUser, ['project_list.view', 'projects.view', 'projects.cartable.view', 'projects.workflow.forward']) ||
+          enriched.isMyWorkflowTurn ||
+          projectRow.createdById === currentUser.id ||
+          hasNotifAccess)) ||
+      projectRow.createdById === currentUser.id
+    : formCartableOnly
+    ? Boolean(enriched.isMyWorkflowTurn || hasSpecificFormView)
     : currentUser.role === 'ADMIN' ||
       hasPermission(currentUser, ['project_list.view', 'projects.view']) ||
       hasSpecificFormView ||
       enriched.isMyWorkflowTurn ||
-      (!isFormRow && projectRow.createdById === currentUser.id) ||
       hasNotifAccess;
 
   if (!canAccess) {

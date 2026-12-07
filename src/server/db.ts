@@ -695,11 +695,12 @@ function seedInitialData() {
   const isFormsPermMigration = !db.prepare("SELECT 1 FROM permissions WHERE code = 'forms.view'").get();
 
   const permissionsData: Array<[string, string, string, string, string | null, string, number]> = [
-    // Entity 1: کارتابل پروژه‌ها
-    ['p-12', 'projects', 'کارتابل پروژه‌ها (امور مرتبط با کاربر)', 'کارتابل', null, 'کنترل کارتابل شخصی، ثبت پروژه، ویرایش، حذف و تصویب نهایی پروژه‌های مرتبط', 0],
-    ['p-29', 'projects.view', 'نمایش پروژه‌های کارتابل', 'کارتابل', 'projects', 'مشاهده پروژه‌های مرتبط با کاربر در بخش کارتابل', 0],
+    // Entity 1: کارتابل گردش کار و پروژه‌ها
+    ['p-12', 'projects', 'کارتابل گردش کار و پروژه‌ها', 'کارتابل', null, 'کنترل کارتابل گردش کار، ثبت پروژه، انجام گردش کار پروژه‌ها، ویرایش و تصویب نهایی', 0],
+    ['p-29', 'projects.view', 'نمایش پروژه‌های کارتابل گردش کار', 'کارتابل', 'projects', 'مشاهده پروژه‌های مرتبط با کاربر در کارتابل گردش کار', 0],
     ['p-57', 'projects.cartable.view', 'نمایش فقط پروژه‌های کارتابل من', 'کارتابل', 'projects', 'کاربر فقط پروژه‌هایی را می‌بیند که هم‌اکنون در گردش کار به نوبت او ارجاع شده است', 0],
     ['p-14', 'projects.create', 'ثبت پروژه جدید', 'کارتابل', 'projects', 'تعریف پروژه جدید و ارسال به گردش کار و کارتابل', 0],
+    ['p-75', 'projects.workflow.forward', 'انجام گردش کار پروژه‌ها (تایید و ارجاع پروژه)', 'کارتابل', 'projects', 'امکان تایید، اصلاح، رد و ارجاع مراحل گردش کار روی پروژه‌ها در کارتابل گردش کار', 0],
     ['p-15', 'projects.edit', 'ویرایش پروژه و فایل‌ها', 'کارتابل', 'projects', 'ویرایش مشخصات، بودجه و مدیریت فایل‌های پیوست پروژه', 0],
     ['p-16', 'projects.delete', 'حذف پروژه', 'کارتابل', 'projects', 'حذف کامل پروژه و سوابق آن از سامانه', 1],
     ['p-17', 'projects.finalize', 'تصویب نهایی و صدور ابلاغیه', 'کارتابل', 'projects', 'خاتمه گردش کار و صدور مصوبه رسمی شورا', 1],
@@ -741,7 +742,7 @@ function seedInitialData() {
     ['p-44', 'workflow.create', 'ثبت و طراحی گردش کار جدید', 'گردش کار', 'workflow', 'ایجاد فرآیند گردش کار جدید با طراح بصری', 0],
     ['p-45', 'workflow.edit', 'ویرایش گردش کار و مراحل', 'گردش کار', 'workflow', 'ویرایش گام‌ها، شروط تایید/رد و تعیین گردش کار پیش‌فرض', 0],
     ['p-46', 'workflow.delete', 'حذف گردش کار', 'گردش کار', 'workflow', 'حذف فرآیند گردش کار از سامانه', 1],
-    ['p-20', 'workflow.forward', 'تایید و ارجاع در مراحل گردش کار', 'گردش کار', 'workflow', 'انتقال یا تایید پروژه در مراحل کارتابل (کاربر به‌صورت خودکار پروژه‌های نوبت خود را در کارتابل می‌بیند)', 0],
+    ['p-20', 'workflow.forward', 'انجام گردش کار (تایید و ارجاع در کارتابل گردش کار)', 'گردش کار', 'workflow', 'انجام مراحل کارتابل گردش کار (برای کاربران بدون دسترسی پروژه، فقط گردش کار فرم‌ها در کارتابل نمایش داده می‌شود)', 0],
     ['p-21', 'workflow.history.view', 'دیدن تاریخچه کامل انتخاب‌ها و توضیحات افراد', 'گردش کار', 'workflow', 'مشاهده کامل تاریخچه زمانی انتخاب‌ها، رای‌ها و توضیحات تمام افراد در همه مراحل گردش کار', 0],
     ['p-63', 'workflow.live_status.view', 'دیدن وضعیت لحظه‌ای افراد در مراحل کارتابل', 'گردش کار', 'workflow', 'مشاهده اینکه هم‌اکنون پرونده در کارتابل چه کسانی است، چه کسانی اقدام کرده‌اند و چه کسانی در انتظار اقدام هستند', 0],
 
@@ -1070,6 +1071,73 @@ function seedInitialData() {
       db.prepare(`
         INSERT OR REPLACE INTO system_settings (key, value, description, updatedAt)
         VALUES ('migrated_forms_granular_v1', '1', 'پرچم مهاجرت مجوزهای تفکیک‌شده فرم‌ساز', ?)
+      `).run(now);
+    }
+  } catch (e) {}
+
+  // One-time additive migration for explicit project workflow permission (`projects.workflow.forward`)
+  try {
+    const isPrjWfMigrated = db
+      .prepare("SELECT 1 FROM system_settings WHERE key = 'migrated_projects_workflow_perm_v1'")
+      .get();
+    if (!isPrjWfMigrated) {
+      const insertUsrPerm = db.prepare('INSERT OR IGNORE INTO user_permissions (userId, permissionCode) VALUES (?, ?)');
+      const insertGrpPerm = db.prepare('INSERT OR IGNORE INTO group_permissions (groupId, permissionCode) VALUES (?, ?)');
+      const insertSpp = db.prepare('INSERT OR IGNORE INTO structure_position_permissions (structurePositionId, permissionCode) VALUES (?, ?)');
+
+      for (const posId of ['pos-1', 'pos-root']) {
+        if (existingPosSet.has(posId)) {
+          try { insertPosPerm.run(posId, 'projects.workflow.forward'); } catch (e) {}
+        }
+      }
+      const existingAdmins = db.prepare("SELECT id FROM users WHERE role = 'ADMIN'").all() as { id: string }[];
+      for (const adm of existingAdmins) {
+        try { insertUsrPerm.run(adm.id, 'projects.workflow.forward'); } catch (e) {}
+      }
+      if (db.prepare("SELECT 1 FROM structure_positions WHERE id = 'sp-org-root'").get()) {
+        try { insertSpp.run('sp-org-root', 'projects.workflow.forward'); } catch (e) {}
+      }
+
+      const projectPermClause = "('projects.view', 'projects.cartable.view', 'projects.create', 'project_list.view', 'voting.cast')";
+      const wfUsers = db.prepare(`
+        SELECT DISTINCT u1.userId FROM user_permissions u1
+        WHERE u1.permissionCode = 'workflow.forward'
+          AND EXISTS (SELECT 1 FROM user_permissions u2 WHERE u2.userId = u1.userId AND u2.permissionCode IN ${projectPermClause})
+      `).all() as Array<{ userId: string }>;
+      for (const r of wfUsers) {
+        try { insertUsrPerm.run(r.userId, 'projects.workflow.forward'); } catch (e) {}
+      }
+
+      const wfGroups = db.prepare(`
+        SELECT DISTINCT g1.groupId FROM group_permissions g1
+        WHERE g1.permissionCode = 'workflow.forward'
+          AND EXISTS (SELECT 1 FROM group_permissions g2 WHERE g2.groupId = g1.groupId AND g2.permissionCode IN ${projectPermClause})
+      `).all() as Array<{ groupId: string }>;
+      for (const r of wfGroups) {
+        try { insertGrpPerm.run(r.groupId, 'projects.workflow.forward'); } catch (e) {}
+      }
+
+      const wfPositions = db.prepare(`
+        SELECT DISTINCT p1.positionId FROM position_permissions p1
+        WHERE p1.permissionCode = 'workflow.forward'
+          AND EXISTS (SELECT 1 FROM position_permissions p2 WHERE p2.positionId = p1.positionId AND p2.permissionCode IN ${projectPermClause})
+      `).all() as Array<{ positionId: string }>;
+      for (const r of wfPositions) {
+        try { insertPosPerm.run(r.positionId, 'projects.workflow.forward'); } catch (e) {}
+      }
+
+      const wfSps = db.prepare(`
+        SELECT DISTINCT s1.structurePositionId FROM structure_position_permissions s1
+        WHERE s1.permissionCode = 'workflow.forward'
+          AND EXISTS (SELECT 1 FROM structure_position_permissions s2 WHERE s2.structurePositionId = s1.structurePositionId AND s2.permissionCode IN ${projectPermClause})
+      `).all() as Array<{ structurePositionId: string }>;
+      for (const r of wfSps) {
+        try { insertSpp.run(r.structurePositionId, 'projects.workflow.forward'); } catch (e) {}
+      }
+
+      db.prepare(`
+        INSERT OR REPLACE INTO system_settings (key, value, description, updatedAt)
+        VALUES ('migrated_projects_workflow_perm_v1', '1', 'پرچم مهاجرت مجوز انجام گردش کار پروژه‌ها', ?)
       `).run(now);
     }
   } catch (e) {}

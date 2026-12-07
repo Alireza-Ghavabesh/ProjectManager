@@ -77,7 +77,8 @@ export const WorkflowTrackingView: React.FC<WorkflowTrackingViewProps> = ({
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
-  const canForwardWorkflow = hasPerm(currentUser, 'workflow.forward');
+  const canForwardProjectWorkflow = hasPerm(currentUser, ['projects.workflow.forward', 'workflow.forward']);
+  const canForwardFormWorkflow = hasPerm(currentUser, ['workflow.forward', 'forms.cartable_approve']);
   const canViewHistory = hasPerm(currentUser, ['workflow.history.view', 'voting.confidential.view_all']);
   const canViewLiveStatus = hasPerm(currentUser, ['workflow.live_status.view', 'voting.confidential.view_all']);
 
@@ -1033,8 +1034,7 @@ export const WorkflowTrackingView: React.FC<WorkflowTrackingViewProps> = ({
                   </button>
 
                   {!isFinished &&
-                    (canForwardWorkflow ||
-                      (item.recordKind === 'FORM' && hasPerm(currentUser, 'forms.cartable_approve')) ||
+                    ((item.recordKind === 'FORM' ? canForwardFormWorkflow : canForwardProjectWorkflow) ||
                       ((isCreatorRevisionTurn ||
                         item.steps.find((s) => s.stepOrder === item.currentStepOrder)?.config?.assigneeMode === 'CREATOR') &&
                         item.creatorId === currentUser.id)) &&
