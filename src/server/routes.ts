@@ -71,11 +71,9 @@ function getCurrentUser(req: Request) {
   }
 
   const userRow = db.prepare(`
-    SELECT u.id, u.username, u.name, u.role, u.positionId, u.avatar, u.phone,
-           u.hasSetPassword, u.password as _rawPwd,
-           p.title as positionTitle, p.color as positionColor
+    SELECT u.id, u.username, u.name, u.role, u.avatar, u.phone,
+           u.hasSetPassword, u.password as _rawPwd
     FROM users u
-    LEFT JOIN positions p ON u.positionId = p.id
     WHERE u.id = ?
   `).get(userId) as any;
 
@@ -83,7 +81,15 @@ function getCurrentUser(req: Request) {
   const hasSetPassword = computeUserHasSetPassword(userRow);
   const { _rawPwd, hasSetPassword: _hsp, ...user } = userRow;
   const permissions = getUserPermissionsList(user);
-  return { ...user, hasSetPassword, permissions };
+  const structSummary = getUserStructurePositionSummary(user.id);
+  return {
+    ...user,
+    positionId: null,
+    positionTitle: structSummary.positionTitle,
+    positionColor: null,
+    hasSetPassword,
+    permissions,
+  };
 }
 
 function computeUserHasSetPassword(row: {
@@ -550,6 +556,27 @@ function getUserAssignedGroups(userId: string) {
     .all(userId);
 }
 
+function getUserStructurePositionSummary(userId: string): {
+  positionTitle: string | null;
+} {
+  try {
+    const rows = db.prepare(`
+      SELECT pos.title as positionTitle
+      FROM structure_position_users spu
+      JOIN structure_positions sp ON spu.structurePositionId = sp.id
+      JOIN positions pos ON sp.positionId = pos.id
+      LEFT JOIN project_structures ps ON sp.structureId = ps.id
+      WHERE spu.userId = ?
+      ORDER BY ps.orderIndex ASC, ps.title ASC, pos.title ASC
+    `).all(userId) as Array<{ positionTitle: string }>;
+    if (rows.length === 0) return { positionTitle: null };
+    const uniqueTitles = Array.from(new Set(rows.map((r) => r.positionTitle).filter(Boolean)));
+    return { positionTitle: uniqueTitles.join('، ') || null };
+  } catch {
+    return { positionTitle: null };
+  }
+}
+
 function hashOtpCode(phone: string, code: string): string {
   return createHmac('sha256', getServerHmacSecret())
     .update(`${phone}:${code}`)
@@ -574,11 +601,9 @@ apiRouter.post('/auth/login', (req: Request, res: Response) => {
   }
 
   const userRow = db.prepare(`
-    SELECT u.id, u.username, u.name, u.role, u.positionId, u.avatar, u.phone,
-           u.hasSetPassword, u.password as _rawPwd,
-           p.title as positionTitle, p.color as positionColor
+    SELECT u.id, u.username, u.name, u.role, u.avatar, u.phone,
+           u.hasSetPassword, u.password as _rawPwd
     FROM users u
-    LEFT JOIN positions p ON u.positionId = p.id
     WHERE u.username = ? AND u.password = ?
   `).get(username.trim().toLowerCase(), password) as any;
 
@@ -590,7 +615,16 @@ apiRouter.post('/auth/login', (req: Request, res: Response) => {
   const { _rawPwd, hasSetPassword: _hsp, ...user } = userRow;
   const permissions = getUserPermissionsList(user);
   const groups = getUserAssignedGroups(user.id);
-  const fullUser = { ...user, hasSetPassword, permissions, groups };
+  const structSummary = getUserStructurePositionSummary(user.id);
+  const fullUser = {
+    ...user,
+    positionId: null,
+    positionTitle: structSummary.positionTitle,
+    positionColor: null,
+    hasSetPassword,
+    permissions,
+    groups,
+  };
   const token = createJwtToken({
     sub: user.id,
     username: user.username,
@@ -840,7 +874,16 @@ apiRouter.post('/auth/mobile/verify-otp', (req: Request, res: Response) => {
   const { _rawPwd, hasSetPassword: _hsp, ...user } = userRow;
   const permissions = getUserPermissionsList(user);
   const groups = getUserAssignedGroups(user.id);
-  const fullUser = { ...user, hasSetPassword, permissions, groups };
+  const structSummary = getUserStructurePositionSummary(user.id);
+  const fullUser = {
+    ...user,
+    positionId: null,
+    positionTitle: structSummary.positionTitle,
+    positionColor: null,
+    hasSetPassword,
+    permissions,
+    groups,
+  };
   const token = createJwtToken({
     sub: user.id,
     username: user.username,
@@ -980,11 +1023,9 @@ apiRouter.put('/auth/profile', (req: Request, res: Response) => {
 
   const updatedRow = db
     .prepare(`
-      SELECT u.id, u.username, u.name, u.role, u.positionId, u.avatar, u.phone,
-             u.hasSetPassword, u.password as _rawPwd,
-             p.title as positionTitle, p.color as positionColor
+      SELECT u.id, u.username, u.name, u.role, u.avatar, u.phone,
+             u.hasSetPassword, u.password as _rawPwd
       FROM users u
-      LEFT JOIN positions p ON u.positionId = p.id
       WHERE u.id = ?
     `)
     .get(currentUser.id) as any;
@@ -993,7 +1034,16 @@ apiRouter.put('/auth/profile', (req: Request, res: Response) => {
   const { _rawPwd, hasSetPassword: _hsp, ...user } = updatedRow;
   const permissions = getUserPermissionsList(user);
   const groups = getUserAssignedGroups(user.id);
-  const fullUser = { ...user, hasSetPassword, permissions, groups };
+  const structSummary = getUserStructurePositionSummary(user.id);
+  const fullUser = {
+    ...user,
+    positionId: null,
+    positionTitle: structSummary.positionTitle,
+    positionColor: null,
+    hasSetPassword,
+    permissions,
+    groups,
+  };
   const token = createJwtToken({
     sub: user.id,
     username: user.username,
@@ -1153,10 +1203,8 @@ apiRouter.post('/password-reset-requests/:id/resolve', (req: Request, res: Respo
 
 apiRouter.get('/users', (_req: Request, res: Response) => {
   const users = db.prepare(`
-    SELECT u.id, u.username, u.name, u.role, u.positionId, u.avatar, u.phone, u.createdAt,
-           p.title as positionTitle, p.color as positionColor
+    SELECT u.id, u.username, u.name, u.role, u.avatar, u.phone, u.createdAt
     FROM users u
-    LEFT JOIN positions p ON u.positionId = p.id
     ORDER BY u.role DESC, u.name ASC
   `).all() as any[];
 
@@ -1183,7 +1231,7 @@ apiRouter.get('/users', (_req: Request, res: Response) => {
     ORDER BY ug.title ASC
   `).all() as Array<{ userId: string; groupId: string; groupTitle: string; groupColor?: string }>;
 
-  // Attach unified permissions, structure positions & groups for each user
+  // Attach unified permissions, structure positions & groups for each user (positions come strictly from structures)
   const result = users.map((u) => {
     const permissions = getUserPermissionsList(u);
     const structurePositions = structPositionsRows
@@ -1195,6 +1243,7 @@ apiRouter.get('/users', (_req: Request, res: Response) => {
         positionId,
         positionTitle,
       }));
+    const uniqueTitles = Array.from(new Set(structurePositions.map((sp) => sp.positionTitle).filter(Boolean)));
     const groups = groupMemberRows
       .filter((g) => g.userId === u.id)
       .map(({ groupId, groupTitle, groupColor }) => ({
@@ -1202,7 +1251,15 @@ apiRouter.get('/users', (_req: Request, res: Response) => {
         title: groupTitle,
         color: groupColor || 'indigo',
       }));
-    return { ...u, permissions, structurePositions, groups };
+    return {
+      ...u,
+      positionId: null,
+      positionTitle: uniqueTitles.join('، ') || null,
+      positionColor: null,
+      permissions,
+      structurePositions,
+      groups,
+    };
   });
 
   res.json({ users: result });
@@ -1214,7 +1271,7 @@ apiRouter.post('/users', (req: Request, res: Response) => {
     return res.status(403).json({ error: 'شما دسترسی لازم برای تعریف کاربر جدید را ندارید.' });
   }
 
-  const { username, password, name, role, positionId, phone } = req.body;
+  const { username, password, name, role, phone } = req.body;
   if (!username || !password || !name) {
     return res.status(400).json({ error: 'نام، نام کاربری و رمز عبور الزامی هستند.' });
   }
@@ -1238,14 +1295,13 @@ apiRouter.post('/users', (req: Request, res: Response) => {
     const tx = db.transaction(() => {
       db.prepare(`
         INSERT INTO users (id, username, password, name, role, positionId, avatar, phone, createdAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)
       `).run(
         id,
         cleanUsername,
         password,
         cleanName,
         effectiveRole,
-        positionId || null,
         avatar,
         phone || '',
         createdAt
@@ -1257,16 +1313,19 @@ apiRouter.post('/users', (req: Request, res: Response) => {
     tx();
 
     const newUser = db.prepare(`
-      SELECT u.id, u.username, u.name, u.role, u.positionId, u.avatar, u.phone, u.createdAt,
-             p.title as positionTitle, p.color as positionColor
+      SELECT u.id, u.username, u.name, u.role, u.avatar, u.phone, u.createdAt
       FROM users u
-      LEFT JOIN positions p ON u.positionId = p.id
       WHERE u.id = ?
     `).get(id) as any;
 
     const permissions = newUser ? getUserPermissionsList(newUser) : [];
     const groups = newUser ? getUserAssignedGroups(newUser.id) : [];
-    res.json({ success: true, user: newUser ? { ...newUser, permissions, groups } : null });
+    res.json({
+      success: true,
+      user: newUser
+        ? { ...newUser, positionId: null, positionTitle: null, positionColor: null, permissions, groups }
+        : null,
+    });
   } catch (err: any) {
     if (err.message && err.message.includes('UNIQUE')) {
       return res.status(400).json({ error: 'این نام کاربری قبلاً در سامانه ثبت شده است.' });
@@ -1282,7 +1341,7 @@ apiRouter.put('/users/:id', (req: Request, res: Response) => {
   }
 
   const { id } = req.params;
-  const { name, role, positionId, phone, password } = req.body;
+  const { name, role, phone, password } = req.body;
 
   // STRICT REQUIREMENT: Prevent appointing admin if lacking permission
   if (role === 'ADMIN' && !hasPermission(currentUser, 'system.users.assign_admin')) {
@@ -1298,26 +1357,30 @@ apiRouter.put('/users/:id', (req: Request, res: Response) => {
     if (password && password.trim()) {
       db.prepare(`
         UPDATE users
-        SET name = ?, role = ?, positionId = ?, phone = ?, password = ?, hasSetPassword = 1
+        SET name = ?, role = ?, positionId = NULL, phone = ?, password = ?, hasSetPassword = 1
         WHERE id = ?
-      `).run(name, role, positionId || null, phone || '', password.trim(), id);
+      `).run(name, role, phone || '', password.trim(), id);
     } else {
       db.prepare(`
         UPDATE users
-        SET name = ?, role = ?, positionId = ?, phone = ?
+        SET name = ?, role = ?, positionId = NULL, phone = ?
         WHERE id = ?
-      `).run(name, role, positionId || null, phone || '', id);
+      `).run(name, role, phone || '', id);
     }
 
     const updatedUser = db.prepare(`
-      SELECT u.id, u.username, u.name, u.role, u.positionId, u.avatar, u.phone, u.createdAt,
-             p.title as positionTitle, p.color as positionColor
+      SELECT u.id, u.username, u.name, u.role, u.avatar, u.phone, u.createdAt
       FROM users u
-      LEFT JOIN positions p ON u.positionId = p.id
       WHERE u.id = ?
-    `).get(id);
+    `).get(id) as any;
+    const structSummary = updatedUser ? getUserStructurePositionSummary(updatedUser.id) : { positionTitle: null };
 
-    res.json({ success: true, user: updatedUser });
+    res.json({
+      success: true,
+      user: updatedUser
+        ? { ...updatedUser, positionId: null, positionTitle: structSummary.positionTitle, positionColor: null }
+        : null,
+    });
   } catch (err: any) {
     res.status(500).json({ error: 'خطا در بروزرسانی کاربر.' });
   }
@@ -1799,12 +1862,7 @@ apiRouter.get('/positions', (_req: Request, res: Response) => {
     ORDER BY p.level ASC, p.orderIndex ASC, p.title ASC
   `).all() as any[];
 
-  // Attach direct users, structure-assigned users, structures, and permissions to each position
-  const allUsers = db.prepare(`
-    SELECT id, name, username, role, positionId, avatar
-    FROM users
-  `).all() as any[];
-
+  // Attach structure-assigned users, structures, and permissions to each position (positions only exist in structures)
   const allPerms = db.prepare(`
     SELECT positionId, permissionCode FROM position_permissions
   `).all() as any[];
@@ -1817,19 +1875,14 @@ apiRouter.get('/positions', (_req: Request, res: Response) => {
   `).all() as Array<{ positionId: string; structureId: string; structureTitle: string }>;
 
   const structUsers = db.prepare(`
-    SELECT sp.positionId, u.id, u.name, u.username, u.role, u.positionId as userPositionId, u.avatar
+    SELECT sp.positionId, u.id, u.name, u.username, u.role, u.avatar
     FROM structure_position_users spu
     JOIN structure_positions sp ON spu.structurePositionId = sp.id
     JOIN users u ON spu.userId = u.id
-  `).all() as Array<{ positionId: string; id: string; name: string; username: string; role: string; userPositionId?: string; avatar?: string }>;
+  `).all() as Array<{ positionId: string; id: string; name: string; username: string; role: string; avatar?: string }>;
 
   const enriched = positions.map((pos) => {
     const userMap = new Map<string, any>();
-    for (const u of allUsers) {
-      if (u.positionId === pos.id) {
-        userMap.set(u.id, u);
-      }
-    }
     for (const su of structUsers) {
       if (su.positionId === pos.id && !userMap.has(su.id)) {
         userMap.set(su.id, {
@@ -1837,7 +1890,7 @@ apiRouter.get('/positions', (_req: Request, res: Response) => {
           name: su.name,
           username: su.username,
           role: su.role,
-          positionId: su.userPositionId,
+          positionId: null,
           avatar: su.avatar,
         });
       }
@@ -2040,6 +2093,28 @@ function enrichStepObject(step: any, posMap: Map<string, { id: string; title: st
   };
 }
 
+function normalizeStepPositionRefs(
+  positionIds: string[],
+  structureId: string | null | undefined,
+  positionRefs?: Array<{ positionId: string; structureId?: string | null }>
+): Array<{ positionId: string; structureId: string | null }> {
+  if (Array.isArray(positionRefs) && positionRefs.length > 0) {
+    const dedup = new Map<string, { positionId: string; structureId: string | null }>();
+    for (const r of positionRefs) {
+      if (!r || typeof r.positionId !== 'string') continue;
+      const pid = r.positionId.trim();
+      if (!pid || pid === CREATOR_POSITION_SENTINEL) continue;
+      const sid = r.structureId !== undefined ? (r.structureId || null) : (structureId || null);
+      const key = `${pid}::${sid || ''}`;
+      if (!dedup.has(key)) dedup.set(key, { positionId: pid, structureId: sid });
+    }
+    if (dedup.size > 0) return Array.from(dedup.values());
+  }
+  return (positionIds || [])
+    .filter((pid) => typeof pid === 'string' && pid.trim() && pid.trim() !== CREATOR_POSITION_SENTINEL)
+    .map((pid) => ({ positionId: pid.trim(), structureId: structureId || null }));
+}
+
 function resolveAssigneesForStepPositions(
   positionIds: string[],
   structureId: string | null | undefined,
@@ -2048,7 +2123,8 @@ function resolveAssigneesForStepPositions(
   posMap?: Map<string, { id: string; title: string; color?: string }>,
   explicitUserIds?: string[],
   assigneeMode?: string,
-  creatorUser?: any
+  creatorUser?: any,
+  positionRefs?: Array<{ positionId: string; structureId?: string | null }>
 ) {
   const map = new Map<string, {
     id: string;
@@ -2095,50 +2171,35 @@ function resolveAssigneesForStepPositions(
     return Array.from(map.values());
   }
 
+  const effectiveRefs = normalizeStepPositionRefs(positionIds, structureId, positionRefs);
   const hasExplicitUsers = Array.isArray(explicitUserIds) && explicitUserIds.length > 0;
-  if ((!positionIds || positionIds.length === 0) && !hasExplicitUsers) return [];
-  const targetPosSet = new Set(positionIds || []);
+  if (effectiveRefs.length === 0 && !hasExplicitUsers) return [];
 
   const getPosLabel = (pid: string) => posMap?.get(pid)?.title || 'سمت سازمانی';
 
-  // Direct primary position holders across ALL parallel positions in the step
-  for (const u of allUsers) {
-    if (u.positionId && targetPosSet.has(u.positionId)) {
-      const src = positionIds.length > 1 ? `سمت: ${getPosLabel(u.positionId)}` : 'سمت سازمانی اصلی';
-      map.set(u.id, {
-        id: u.id,
-        name: u.name,
-        username: u.username,
-        avatar: u.avatar,
-        phone: u.phone,
-        role: u.role,
-        positionTitle: u.positionTitle,
-        sources: [src],
-      });
-    }
-  }
-
-  // Structure-specific position holders across ALL parallel positions in the step
-  for (const sa of structAssignments) {
-    if (targetPosSet.has(sa.positionId) && (!structureId || sa.structureId === structureId)) {
-      const u = allUsers.find((usr) => usr.id === sa.userId);
-      if (!u) continue;
-      const posPrefix = positionIds.length > 1 ? ` (${getPosLabel(sa.positionId)})` : '';
-      const srcLabel = (sa.structureTitle ? `ساختار: ${sa.structureTitle}` : 'ساختار سازمانی') + posPrefix;
-      const existing = map.get(u.id);
-      if (existing) {
-        if (!existing.sources.includes(srcLabel)) existing.sources.push(srcLabel);
-      } else {
-        map.set(u.id, {
-          id: u.id,
-          name: u.name,
-          username: u.username,
-          avatar: u.avatar,
-          phone: u.phone,
-          role: u.role,
-          positionTitle: u.positionTitle,
-          sources: [srcLabel],
-        });
+  // Structure-specific position holders strictly scoped per positionRef (or step structureId)
+  for (const ref of effectiveRefs) {
+    for (const sa of structAssignments) {
+      if (sa.positionId === ref.positionId && (!ref.structureId || sa.structureId === ref.structureId)) {
+        const u = allUsers.find((usr) => usr.id === sa.userId);
+        if (!u) continue;
+        const posPrefix = effectiveRefs.length > 1 ? ` (${getPosLabel(sa.positionId)})` : '';
+        const srcLabel = (sa.structureTitle ? `ساختار: ${sa.structureTitle}` : 'ساختار سازمانی') + posPrefix;
+        const existing = map.get(u.id);
+        if (existing) {
+          if (!existing.sources.includes(srcLabel)) existing.sources.push(srcLabel);
+        } else {
+          map.set(u.id, {
+            id: u.id,
+            name: u.name,
+            username: u.username,
+            avatar: u.avatar,
+            phone: u.phone,
+            role: u.role,
+            positionTitle: u.positionTitle,
+            sources: [srcLabel],
+          });
+        }
       }
     }
   }
@@ -2171,9 +2232,8 @@ function resolveAssigneesForStepPositions(
   return Array.from(map.values());
 }
 
-function getUserAllPositionIds(userId: string, primaryPositionId?: string | null): Set<string> {
+function getUserAllPositionIds(userId: string, _legacyPositionId?: string | null): Set<string> {
   const set = new Set<string>();
-  if (primaryPositionId) set.add(primaryPositionId);
   try {
     const rows = db.prepare(`
       SELECT DISTINCT sp.positionId
@@ -2613,7 +2673,8 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
         posMap,
         st.config?.userIds,
         st.config?.assigneeMode,
-        creatorUserObj
+        creatorUserObj,
+        st.config?.positionRefs
       ),
     }));
     const stepOrderNum =
@@ -2675,7 +2736,8 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
           posMap,
           currentStep?.config?.userIds,
           currentStep?.config?.assigneeMode,
-          creatorUserObj
+          creatorUserObj,
+          currentStep?.config?.positionRefs
         );
 
     const currentStepApprovalProgress =
@@ -2911,15 +2973,32 @@ apiRouter.post('/workflows', (req: Request, res: Response) => {
     }
     insertWf.run(id, title.trim(), description || '', isDefault ? 1 : 0, diagramStr, now);
     steps.forEach((s: any, idx: number) => {
-      const cfg = s.config || parseStepConfig(s.configJson);
+      const cfg = { ...(s.config || parseStepConfig(s.configJson)) };
       const isCreatorStep = cfg?.assigneeMode === 'CREATOR';
       const posIds = isCreatorStep ? [] : parseStepPositionIds(s);
+      let resolvedStructId: string | null = isCreatorStep ? null : (s.structureId || null);
+      if (isCreatorStep) {
+        delete cfg.positionRefs;
+      } else {
+        const refs = normalizeStepPositionRefs(posIds, resolvedStructId, cfg.positionRefs);
+        if (refs.length > 0) {
+          cfg.positionRefs = refs;
+          const distinctStructs = Array.from(
+            new Set(refs.map((r) => r.structureId).filter((sid): sid is string => Boolean(sid)))
+          );
+          if (distinctStructs.length === 1 && refs.every((r) => r.structureId === distinctStructs[0])) {
+            resolvedStructId = distinctStructs[0];
+          } else if (distinctStructs.length > 1) {
+            resolvedStructId = null;
+          }
+        }
+      }
       insertStep.run(
         `st-${randomUUID().substring(0, 8)}`,
         id,
         idx + 1,
         s.title || `گام ${idx + 1}`,
-        s.structureId || null,
+        resolvedStructId,
         isCreatorStep ? null : (posIds[0] || null),
         JSON.stringify(posIds),
         s.actionType || 'APPROVAL',
@@ -2972,15 +3051,32 @@ apiRouter.put('/workflows/:id', (req: Request, res: Response) => {
     `);
 
     steps.forEach((s: any, idx: number) => {
-      const cfg = s.config || parseStepConfig(s.configJson);
+      const cfg = { ...(s.config || parseStepConfig(s.configJson)) };
       const isCreatorStep = cfg?.assigneeMode === 'CREATOR';
       const posIds = isCreatorStep ? [] : parseStepPositionIds(s);
+      let resolvedStructId: string | null = isCreatorStep ? null : (s.structureId || null);
+      if (isCreatorStep) {
+        delete cfg.positionRefs;
+      } else {
+        const refs = normalizeStepPositionRefs(posIds, resolvedStructId, cfg.positionRefs);
+        if (refs.length > 0) {
+          cfg.positionRefs = refs;
+          const distinctStructs = Array.from(
+            new Set(refs.map((r) => r.structureId).filter((sid): sid is string => Boolean(sid)))
+          );
+          if (distinctStructs.length === 1 && refs.every((r) => r.structureId === distinctStructs[0])) {
+            resolvedStructId = distinctStructs[0];
+          } else if (distinctStructs.length > 1) {
+            resolvedStructId = null;
+          }
+        }
+      }
       insertStep.run(
         s.id && !s.id.startsWith('new-') ? s.id : `st-${randomUUID().substring(0, 8)}`,
         id,
         idx + 1,
         s.title || `گام ${idx + 1}`,
-        s.structureId || null,
+        resolvedStructId,
         isCreatorStep ? null : (posIds[0] || null),
         JSON.stringify(posIds),
         s.actionType || 'APPROVAL',
@@ -3373,7 +3469,8 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
     undefined,
     currentConfig.userIds,
     currentConfig.assigneeMode,
-    creatorUserObj
+    creatorUserObj,
+    currentConfig.positionRefs
   );
 
   const isAssignee = stepAssignees.some((a) => a.id === currentUser.id);
@@ -3504,6 +3601,20 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
   let multiUserVoteInserted = false;
 
   if (isMultiUserVotingStep && !adminOverride) {
+    const currentStepRefs = normalizeStepPositionRefs(
+      currentPosIds,
+      currentStep?.structureId || null,
+      currentConfig.positionRefs
+    );
+    const matchedUserPosId =
+      structAssignments.find((sa) =>
+        sa.userId === currentUser.id &&
+        currentStepRefs.some(
+          (ref) => ref.positionId === sa.positionId && (!ref.structureId || sa.structureId === ref.structureId)
+        )
+      )?.positionId ||
+      currentPosIds[0] ||
+      null;
     db.prepare(`
       INSERT INTO workflow_step_approvals (id, projectId, stepOrder, userId, positionId, decision, comment, createdAt)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -3516,7 +3627,7 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
       projectId,
       currentStepNum,
       currentUser.id,
-      currentUser.positionId || currentPosIds[0] || null,
+      matchedUserPosId,
       voteDecision,
       comment || '',
       now
@@ -4458,23 +4569,17 @@ apiRouter.post('/project-structures/:id/positions', (req: Request, res: Response
 
   let resolvedPositionId = positionId;
 
-  // If no positionId, create position in positions library first
+  // If no positionId, always create a dedicated position record for this structure so identically named positions across different structures never collide or share users
   if (!resolvedPositionId) {
     if (!title || !title.trim()) {
       return res.status(400).json({ error: 'عنوان سمت الزامی است.' });
     }
 
-    // Check if position already exists by title
-    const existing = db.prepare('SELECT id FROM positions WHERE title = ?').get(title.trim()) as any;
-    if (existing) {
-      resolvedPositionId = existing.id;
-    } else {
-      resolvedPositionId = `pos-${randomUUID().substring(0, 8)}`;
-      db.prepare(`
-        INSERT INTO positions (id, title, description, color, parentId, level, orderIndex, createdAt)
-        VALUES (?, ?, ?, ?, NULL, 1, 0, ?)
-      `).run(resolvedPositionId, title.trim(), description || '', color || 'indigo', new Date().toISOString());
-    }
+    resolvedPositionId = `pos-${randomUUID().substring(0, 8)}`;
+    db.prepare(`
+      INSERT INTO positions (id, title, description, color, parentId, level, orderIndex, createdAt)
+      VALUES (?, ?, ?, ?, NULL, 1, 0, ?)
+    `).run(resolvedPositionId, title.trim(), description || '', color || 'indigo', new Date().toISOString());
   }
 
   // Prevent duplicate same position in same structure directly
@@ -4601,13 +4706,28 @@ apiRouter.put('/project-structures/:id/positions/:spId', (req: Request, res: Res
       spId
     );
 
-    // If title or details updated, update underlying position
+    // If title or details updated, avoid mutating another structure if this positionId is shared
     if (title && title.trim()) {
-      db.prepare(`
-        UPDATE positions
-        SET title = ?, description = ?, color = ?
-        WHERE id = ?
-      `).run(title.trim(), description || '', color || 'indigo', currentSP.positionId);
+      const shareCount =
+        (
+          db
+            .prepare('SELECT COUNT(*) as cnt FROM structure_positions WHERE positionId = ?')
+            .get(currentSP.positionId) as any
+        )?.cnt || 0;
+      if (shareCount > 1) {
+        const forkedPosId = `pos-${randomUUID().substring(0, 8)}`;
+        db.prepare(`
+          INSERT INTO positions (id, title, description, color, parentId, level, orderIndex, createdAt)
+          VALUES (?, ?, ?, ?, NULL, 1, 0, ?)
+        `).run(forkedPosId, title.trim(), description || '', color || 'indigo', new Date().toISOString());
+        db.prepare('UPDATE structure_positions SET positionId = ? WHERE id = ?').run(forkedPosId, spId);
+      } else {
+        db.prepare(`
+          UPDATE positions
+          SET title = ?, description = ?, color = ?
+          WHERE id = ?
+        `).run(title.trim(), description || '', color || 'indigo', currentSP.positionId);
+      }
     }
   });
 
@@ -5750,7 +5870,8 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
               posMap,
               st.config?.userIds,
               st.config?.assigneeMode,
-              creatorUserObj
+              creatorUserObj,
+              st.config?.positionRefs
             ),
           }))
       : [];
@@ -5819,7 +5940,8 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
           posMap,
           currentStepObj?.config?.userIds,
           currentStepObj?.config?.assigneeMode,
-          creatorUserObj
+          creatorUserObj,
+          currentStepObj?.config?.positionRefs
         );
 
     const currentStepApprovalProgress =
@@ -5845,22 +5967,20 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
           assignees: (st.assignees || []).filter((a: any) => a.id === currentUser.id),
         }));
 
-    const isDirectPosMatch = Boolean(
-      !isCompletedOrRejected &&
-      !isCreatorRevisionTurn &&
-      !isCurrentStepCreatorMode &&
-      currentUser.positionId &&
-      currentPositionIds.includes(currentUser.positionId)
+    const activeRefs = normalizeStepPositionRefs(
+      currentPositionIds,
+      currentStepObj?.structureId || null,
+      currentStepObj?.config?.positionRefs
     );
     const isStructPosMatch = Boolean(
       !isCompletedOrRejected &&
       !isCreatorRevisionTurn &&
       !isCurrentStepCreatorMode &&
-      currentPositionIds.length > 0 &&
-      userStructureAssignments.some(
-        (a) =>
-          currentPositionIds.includes(a.positionId) &&
-          (!currentStepObj?.structureId || a.structureId === currentStepObj.structureId)
+      activeRefs.length > 0 &&
+      userStructureAssignments.some((a) =>
+        activeRefs.some(
+          (ref) => ref.positionId === a.positionId && (!ref.structureId || a.structureId === ref.structureId)
+        )
       )
     );
     const isExplicitUserMatch = Boolean(
@@ -5881,7 +6001,7 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
       !isCompletedOrRejected &&
       (isCreatorRevisionTurn
         ? Boolean(prj.createdById && prj.createdById === currentUser.id)
-        : isCreatorStepMatch || isDirectPosMatch || isStructPosMatch || isExplicitUserMatch);
+        : isCreatorStepMatch || isStructPosMatch || isExplicitUserMatch);
 
     const stepVoteCollMode = currentStepObj?.config?.voteCollectionMode || 'EARLY_DECIDE';
     const stepLeaveAfterVote = Boolean(
@@ -5913,7 +6033,8 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
         posMap,
         st.config?.userIds,
         st.config?.assigneeMode,
-        creatorUserObj
+        creatorUserObj,
+        st.config?.positionRefs
       );
       for (const a of stAssignees) {
         workflowParticipantIds.add(a.id);
@@ -6398,7 +6519,8 @@ function isUserActiveWorkflowStepAssignee(
     undefined,
     cfg?.userIds,
     cfg?.assigneeMode,
-    creatorObj
+    creatorObj,
+    cfg?.positionRefs
   );
   const isAssignee = assignees.some((a) => a.id === currentUser.id);
   return { isAssignee, allowUpload: isAssignee && allowUploadSetting };

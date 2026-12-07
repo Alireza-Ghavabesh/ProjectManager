@@ -318,6 +318,10 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
       : project.currentPositionId
       ? [project.currentPositionId]
       : [];
+  const activeStepRefs =
+    currentStep?.config?.positionRefs && currentStep.config.positionRefs.length > 0
+      ? currentStep.config.positionRefs
+      : currentPosIds.map((pid) => ({ positionId: pid, structureId: currentStep?.structureId || null }));
   const isMyTurnInWorkflow =
     hasWorkflow &&
     !isCompletedOrRejected &&
@@ -326,7 +330,13 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
         ? project.createdById === currentUser.id
         : currentStep?.config?.assigneeMode === 'CREATOR'
         ? project.createdById === currentUser.id
-        : Boolean(currentUser.positionId && currentPosIds.includes(currentUser.positionId))));
+        : Boolean(
+            currentUser.structurePositions?.some((sp) =>
+              activeStepRefs.some(
+                (ref) => ref.positionId === sp.positionId && (!ref.structureId || sp.structureId === ref.structureId)
+              )
+            )
+          )));
   const isCreatorAssignedStep =
     !isCreatorRevisionTurn &&
     currentStep?.config?.assigneeMode === 'CREATOR' &&

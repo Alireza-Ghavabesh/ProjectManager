@@ -108,7 +108,6 @@ function inferSeverity(params: DispatchWorkflowNotificationsParams): 'info' | 's
 function getActorPositionIds(actorUser: any): Set<string> {
   const set = new Set<string>();
   if (!actorUser?.id) return set;
-  if (actorUser.positionId) set.add(actorUser.positionId);
   try {
     const rows = db
       .prepare(
@@ -141,14 +140,12 @@ function resolveStepUsers(stepRow: any, creatorId: string | null, allUsersMap: M
     if (posIds.length === 0 && stepRow.positionId) {
       posIds.push(stepRow.positionId);
     }
+    const rawRefs: Array<{ positionId: string; structureId?: string | null }> =
+      Array.isArray(cfg.positionRefs) && cfg.positionRefs.length > 0
+        ? cfg.positionRefs.filter((r: any) => r && typeof r.positionId === 'string' && r.positionId.trim())
+        : posIds.map((pid) => ({ positionId: pid, structureId: stepRow.structureId || null }));
 
-    if (posIds.length > 0) {
-      const posSet = new Set(posIds);
-      for (const u of allUsersMap.values()) {
-        if (u.positionId && posSet.has(u.positionId)) {
-          results.set(u.id, u);
-        }
-      }
+    if (rawRefs.length > 0) {
       try {
         const structRows = db
           .prepare(
@@ -158,10 +155,13 @@ function resolveStepUsers(stepRow: any, creatorId: string | null, allUsersMap: M
           )
           .all() as Array<{ userId: string; positionId: string; structureId: string }>;
 
-        for (const r of structRows) {
-          if (posSet.has(r.positionId) && (!stepRow.structureId || r.structureId === stepRow.structureId)) {
-            const u = allUsersMap.get(r.userId);
-            if (u) results.set(u.id, u);
+        for (const ref of rawRefs) {
+          const effStructId = ref.structureId !== undefined ? ref.structureId : (stepRow.structureId || null);
+          for (const r of structRows) {
+            if (r.positionId === ref.positionId && (!effStructId || r.structureId === effStructId)) {
+              const u = allUsersMap.get(r.userId);
+              if (u) results.set(u.id, u);
+            }
           }
         }
       } catch {
@@ -280,9 +280,18 @@ export async function dispatchWorkflowNotifications(params: DispatchWorkflowNoti
     const smsGloballyEnabled = smsSettings.sms_enabled !== 'false';
 
     let actorPosTitle = params.actorUser?.positionTitle || '';
-    if (!actorPosTitle && params.actorUser?.positionId) {
-      const pr = db.prepare('SELECT title FROM positions WHERE id = ?').get(params.actorUser.positionId) as any;
-      if (pr?.title) actorPosTitle = pr.title;
+    if (!actorPosTitle && params.actorUser?.id) {
+      const spRow = db
+        .prepare(
+          `SELECT pos.title
+           FROM structure_position_users spu
+           JOIN structure_positions sp ON spu.structurePositionId = sp.id
+           JOIN positions pos ON sp.positionId = pos.id
+           WHERE spu.userId = ?
+           LIMIT 1`
+        )
+        .get(params.actorUser.id) as any;
+      if (spRow?.title) actorPosTitle = spRow.title;
     }
 
     const now = new Date().toISOString();
@@ -361,11 +370,6 @@ export async function dispatchWorkflowNotifications(params: DispatchWorkflowNoti
                 }
               }
             } else {
-              for (const u of allUsersMap.values()) {
-                if (u.positionId && posSet.has(u.positionId)) {
-                  userRecipientMap.set(u.id, u);
-                }
-              }
               const structHolders = db
                 .prepare(
                   `SELECT DISTINCT spu.userId, sp.positionId

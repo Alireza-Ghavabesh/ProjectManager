@@ -169,7 +169,6 @@ export const UsersPositionsManager: React.FC<UsersPositionsManagerProps> = ({
   const [userUsername, setUserUsername] = useState('');
   const [userPassword, setUserPassword] = useState('');
   const [userRole, setUserRole] = useState<'ADMIN' | 'COUNCIL'>('COUNCIL');
-  const [userPositionId, setUserPositionId] = useState('');
   const [userPhone, setUserPhone] = useState('');
 
   // Position creation / edit modal state
@@ -190,7 +189,6 @@ export const UsersPositionsManager: React.FC<UsersPositionsManagerProps> = ({
       setUserUsername(user.username);
       setUserPassword('');
       setUserRole(user.role);
-      setUserPositionId(user.positionId || '');
       setUserPhone(user.phone || '');
     } else {
       setEditingUser(null);
@@ -198,7 +196,6 @@ export const UsersPositionsManager: React.FC<UsersPositionsManagerProps> = ({
       setUserUsername('');
       setUserPassword('');
       setUserRole('COUNCIL');
-      setUserPositionId('');
       setUserPhone('');
     }
     setError('');
@@ -224,7 +221,6 @@ export const UsersPositionsManager: React.FC<UsersPositionsManagerProps> = ({
         await api.updateUser(editingUser.id, {
           name: userName.trim(),
           role: userRole,
-          positionId: userPositionId || undefined,
           phone: userPhone.trim(),
           password: userPassword.trim() || undefined,
         });
@@ -234,7 +230,6 @@ export const UsersPositionsManager: React.FC<UsersPositionsManagerProps> = ({
           username: userUsername.trim().toLowerCase(),
           password: userPassword.trim(),
           role: userRole,
-          positionId: userPositionId || undefined,
           phone: userPhone.trim(),
         });
       }
@@ -397,7 +392,12 @@ export const UsersPositionsManager: React.FC<UsersPositionsManagerProps> = ({
     return (
       u.name.toLowerCase().includes(q) ||
       u.username.toLowerCase().includes(q) ||
-      (u.positionTitle && u.positionTitle.toLowerCase().includes(q)) ||
+      (u.structurePositions &&
+        u.structurePositions.some(
+          (sp) =>
+            sp.positionTitle.toLowerCase().includes(q) ||
+            sp.structureTitle.toLowerCase().includes(q)
+        )) ||
       (u.phone && u.phone.includes(q))
     );
   });
@@ -566,23 +566,24 @@ export const UsersPositionsManager: React.FC<UsersPositionsManagerProps> = ({
                       )}
                     </div>
 
-                    {/* Assigned Position Pill */}
+                    {/* Assigned Structure Positions & Groups */}
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 mb-3 space-y-1.5">
-                      <div className="text-[10px] text-slate-500">سمت(های) انتصاب یافته (با ارث‌بری خودکار مجوز):</div>
-                      <div className="text-xs font-bold text-indigo-700 flex items-center gap-1.5">
-                        <Briefcase className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                        <span className="truncate">{u.positionTitle || 'بدون سمت اصلی'}</span>
-                      </div>
-                      {u.structurePositions && u.structurePositions.length > 0 && (
-                        <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-200/70">
+                      <div className="text-[10px] text-slate-500">سمت‌های انتصاب‌یافته در ساختارها (با ارث‌بری مجوز):</div>
+                      {u.structurePositions && u.structurePositions.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
                           {u.structurePositions.map((sp, spIdx) => (
                             <span
                               key={`${sp.structureId}_${sp.positionId}_${spIdx}`}
-                              className="text-[10px] px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold"
+                              className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold"
                             >
-                              {sp.positionTitle} ({sp.structureTitle})
+                              <Briefcase className="w-3 h-3 text-emerald-600 shrink-0" />
+                              <span>{sp.positionTitle} ({sp.structureTitle})</span>
                             </span>
                           ))}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] font-medium text-slate-400">
+                          بدون سمت در ساختارهای سازمانی
                         </div>
                       )}
                       {u.groups && u.groups.length > 0 && (
@@ -1131,7 +1132,7 @@ export const UsersPositionsManager: React.FC<UsersPositionsManagerProps> = ({
             <div className="flex items-center justify-between p-5 border-b border-slate-100 bg-slate-50/80">
               <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <UserCheck className="w-5 h-5 text-indigo-600" />
-                {editingUser ? 'ویرایش مشخصات و سمت کاربر' : 'تعریف کاربر جدید شورا'}
+                {editingUser ? 'ویرایش مشخصات کاربر' : 'تعریف کاربر جدید شورا'}
               </h3>
               <button
                 onClick={() => setShowUserModal(false)}
@@ -1192,23 +1193,8 @@ export const UsersPositionsManager: React.FC<UsersPositionsManagerProps> = ({
                 />
               </div>
 
-              {/* Position Assignment Dropdown */}
-              <div>
-                <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                  انتصاب سمت سازمانی در شورا *
-                </label>
-                <select
-                  value={userPositionId}
-                  onChange={(e) => setUserPositionId(e.target.value)}
-                  className="w-full rounded-xl bg-white border border-slate-300 px-4 py-2 text-sm text-slate-900 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 cursor-pointer shadow-2xs"
-                >
-                  <option value="">-- بدون سمت --</option>
-                  {positions.map((pos) => (
-                    <option key={pos.id} value={pos.id}>
-                      {pos.title}
-                    </option>
-                  ))}
-                </select>
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 leading-relaxed">
+                انتصاب سمت سازمانی به کاربر فقط از طریق بخش <strong>«مدیریت ساختار سازمانی»</strong> انجام می‌شود.
               </div>
 
               {/* Senior System Admin (کاربر ارشد سیستم) Checkbox Requirement */}
@@ -1474,9 +1460,10 @@ export const UsersPositionsManager: React.FC<UsersPositionsManagerProps> = ({
                               </div>
                             </div>
                           </div>
-                          {u.positionTitle && (
-                            <span className="text-[10px] px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 shrink-0">
-                              {u.positionTitle}
+                          {u.structurePositions && u.structurePositions.length > 0 && (
+                            <span className="text-[10px] px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 shrink-0 truncate max-w-[140px]">
+                              {u.structurePositions[0].positionTitle}
+                              {u.structurePositions.length > 1 ? ` +${u.structurePositions.length - 1}` : ''}
                             </span>
                           )}
                         </button>

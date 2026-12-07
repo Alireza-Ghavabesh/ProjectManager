@@ -86,14 +86,16 @@ interface BpmnWorkflowCanvasProps {
   onAddBlankStepAt: (pos?: { x: number; y: number }, mode?: 'POSITIONS' | 'CREATOR') => void;
   onAutoLayout: () => void;
   getPositionTitle: (posId: string, structureId?: string | null) => string;
+  getStructureTitle?: (structureId?: string | null) => string;
   getStepAssigneeCount: (step: BpmnEditableStep) => number;
   dragPayload: BpmnDragPayload | null;
   onDropPositionAtCanvas: (
     positionId: string,
     title: string,
-    pos: { x: number; y: number }
+    pos: { x: number; y: number },
+    structureId?: string | null
   ) => void;
-  onDropPositionOnStep: (stepIdx: number, positionId: string) => void;
+  onDropPositionOnStep: (stepIdx: number, positionId: string, structureId?: string | null) => void;
   onDropNotificationAt?: (opts: {
     pos?: { x: number; y: number };
     triggerEvent: WorkflowNotificationRule['triggerEvent'];
@@ -278,6 +280,7 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
   onAddBlankStepAt,
   onAutoLayout,
   getPositionTitle,
+  getStructureTitle,
   getStepAssigneeCount,
   dragPayload,
   onDropPositionAtCanvas,
@@ -1707,7 +1710,12 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                 y: snapCoord(Math.max(40, pt.y - NODE_H / 2), snapEnabled),
               };
               if (dragPayload?.kind === 'toolbox-position') {
-                onDropPositionAtCanvas(dragPayload.positionId, dragPayload.title, dropPos);
+                onDropPositionAtCanvas(
+                  dragPayload.positionId,
+                  dragPayload.title,
+                  dropPos,
+                  dragPayload.structureId ?? null
+                );
                 onClearDrag();
               } else if (dragPayload?.kind === 'toolbox-creator') {
                 onAddBlankStepAt(dropPos, 'CREATOR');
@@ -2459,7 +2467,11 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                         setHoverDropStepIdx(null);
                         setIsCanvasDropActive(false);
                         if (dragPayload?.kind === 'toolbox-position') {
-                          onDropPositionOnStep(idx, dragPayload.positionId);
+                          onDropPositionOnStep(
+                            idx,
+                            dragPayload.positionId,
+                            dragPayload.structureId ?? null
+                          );
                           onClearDrag();
                         } else if (dragPayload?.kind === 'toolbox-gateway' && onUpdateStepConfig) {
                           onUpdateStepConfig(idx, { hasGateway: true });
@@ -2531,33 +2543,73 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                         </div>
                       </div>
 
-                      {/* Body: Assignee + Action Labels */}
-                      <div className="px-3 py-1.5 space-y-1.5 flex-1 overflow-hidden">
-                        <div className="flex flex-wrap gap-1">
-                          {isCreatorMode ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200">
-                              <UserCheck className="w-2.5 h-2.5 text-amber-700 shrink-0" />
-                              <span>ثبت‌کننده اولیه پروژه</span>
-                            </span>
-                          ) : (
+                      {/* Body: Structure + Assignee + Action Labels */}
+                      <div className="px-3 py-1.5 space-y-1 flex-1 overflow-hidden">
+                        {(() => {
+                          const stepRefs =
+                            Array.isArray(st.config.positionRefs) && st.config.positionRefs.length > 0
+                              ? st.config.positionRefs
+                              : st.positionIds.map((pid) => ({
+                                  positionId: pid,
+                                  structureId: st.structureId || null,
+                                }));
+                          const distinctStructIds = Array.from(
+                            new Set(
+                              stepRefs
+                                .map((r) => r.structureId || st.structureId || null)
+                                .filter((sid): sid is string => Boolean(sid))
+                            )
+                          );
+                          const structLabel =
+                            distinctStructIds.length === 1 && getStructureTitle
+                              ? getStructureTitle(distinctStructIds[0])
+                              : distinctStructIds.length > 1 && getStructureTitle
+                              ? distinctStructIds.map((sid) => getStructureTitle(sid)).join(' + ')
+                              : !isCreatorMode && st.structureId && getStructureTitle
+                              ? getStructureTitle(st.structureId)
+                              : '';
+
+                          return (
                             <>
-                              {st.positionIds.slice(0, 2).map((pid) => (
-                                <span
-                                  key={pid}
-                                  className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200 truncate max-w-[115px]"
-                                >
-                                  <Briefcase className="w-2.5 h-2.5 text-indigo-600 shrink-0" />
-                                  <span className="truncate">{getPositionTitle(pid, st.structureId)}</span>
-                                </span>
-                              ))}
-                              {st.positionIds.length > 2 && (
-                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 tabular-nums">
-                                  +{st.positionIds.length - 2}
-                                </span>
+                              {!isCreatorMode && structLabel && (
+                                <div className="text-[9px] font-bold text-indigo-700 bg-indigo-50/80 border border-indigo-200/80 rounded px-1.5 py-0.5 truncate">
+                                  {structLabel}
+                                </div>
                               )}
+                              <div className="flex flex-wrap gap-1">
+                                {isCreatorMode ? (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200">
+                                    <UserCheck className="w-2.5 h-2.5 text-amber-700 shrink-0" />
+                                    <span>ثبت‌کننده اولیه پروژه</span>
+                                  </span>
+                                ) : stepRefs.length === 0 ? (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-dashed border-amber-300 truncate">
+                                    <span>سمت را از راست بکشید</span>
+                                  </span>
+                                ) : (
+                                  <>
+                                    {stepRefs.slice(0, 2).map((ref, rIdx) => (
+                                      <span
+                                        key={`${ref.positionId}-${ref.structureId || 'none'}-${rIdx}`}
+                                        className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200 truncate max-w-[115px]"
+                                      >
+                                        <Briefcase className="w-2.5 h-2.5 text-indigo-600 shrink-0" />
+                                        <span className="truncate">
+                                          {getPositionTitle(ref.positionId, ref.structureId ?? st.structureId)}
+                                        </span>
+                                      </span>
+                                    ))}
+                                    {stepRefs.length > 2 && (
+                                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 tabular-nums">
+                                        +{stepRefs.length - 2}
+                                      </span>
+                                    )}
+                                  </>
+                                )}
+                              </div>
                             </>
-                          )}
-                        </div>
+                          );
+                        })()}
 
                         {/* Allowed Actions Preview */}
                         <div className="flex flex-wrap items-center gap-1 text-[9px] font-bold">

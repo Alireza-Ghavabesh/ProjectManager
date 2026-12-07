@@ -515,9 +515,18 @@ export async function triggerSmsForEvent(params: TriggerEventParams): Promise<{ 
       try {
         const allowedPositions: string[] = JSON.parse(rule.actorPositionIds);
         if (allowedPositions.length > 0) {
-          const actorPosId = actor?.positionId;
-          if (!actorPosId || !allowedPositions.includes(actorPosId)) {
-            // Actor's position does not match the rule's condition
+          const actorStructPos = actor?.id
+            ? (db
+                .prepare(
+                  `SELECT DISTINCT sp.positionId
+                   FROM structure_position_users spu
+                   JOIN structure_positions sp ON spu.structurePositionId = sp.id
+                   WHERE spu.userId = ?`
+                )
+                .all(actor.id) as Array<{ positionId: string }>)
+            : [];
+          const hasMatchingPos = actorStructPos.some((r) => allowedPositions.includes(r.positionId));
+          if (!hasMatchingPos) {
             continue;
           }
         }
@@ -571,7 +580,15 @@ export async function triggerSmsForEvent(params: TriggerEventParams): Promise<{ 
       } catch (e) {}
       if (posIds.length > 0) {
         const placeholders = posIds.map(() => '?').join(',');
-        const posUsers = db.prepare(`SELECT name, phone FROM users WHERE positionId IN (${placeholders}) AND phone IS NOT NULL AND phone != ''`).all(...posIds) as any[];
+        const posUsers = db
+          .prepare(
+            `SELECT DISTINCT u.name, u.phone
+             FROM structure_position_users spu
+             JOIN structure_positions sp ON spu.structurePositionId = sp.id
+             JOIN users u ON spu.userId = u.id
+             WHERE sp.positionId IN (${placeholders}) AND u.phone IS NOT NULL AND u.phone != ''`
+          )
+          .all(...posIds) as any[];
         posUsers.forEach((u) => recipients.push({ phone: u.phone.trim(), name: u.name }));
       }
     } else if (rule.targetType === 'CUSTOM_NUMBERS') {
@@ -604,10 +621,19 @@ export async function triggerSmsForEvent(params: TriggerEventParams): Promise<{ 
       }
     });
 
-    // Lookup actor position title if available
+    // Lookup actor position title from structures if available
     let actorPositionTitle = '';
-    if (actor?.positionId) {
-      const posRow = db.prepare('SELECT title FROM positions WHERE id = ?').get(actor.positionId) as any;
+    if (actor?.id) {
+      const posRow = db
+        .prepare(
+          `SELECT pos.title
+           FROM structure_position_users spu
+           JOIN structure_positions sp ON spu.structurePositionId = sp.id
+           JOIN positions pos ON sp.positionId = pos.id
+           WHERE spu.userId = ?
+           LIMIT 1`
+        )
+        .get(actor.id) as any;
       if (posRow?.title) actorPositionTitle = posRow.title;
     }
 

@@ -183,7 +183,7 @@ export function initDatabase() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS positions (
       id TEXT PRIMARY KEY,
-      title TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
       description TEXT,
       color TEXT DEFAULT 'indigo',
       parentId TEXT REFERENCES positions(id) ON DELETE SET NULL,
@@ -672,6 +672,33 @@ export function initDatabase() {
     }
   } catch (e) {
     console.warn('Warning during workflow_steps nullable positionId migration:', e);
+  }
+
+  try {
+    const posTbl = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='positions'").get() as { sql?: string } | undefined;
+    if (posTbl?.sql && /title\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(posTbl.sql)) {
+      const migratePosTx = db.transaction(() => {
+        rawDb.exec(`
+          CREATE TABLE positions_migrated (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            description TEXT,
+            color TEXT DEFAULT 'indigo',
+            parentId TEXT REFERENCES positions(id) ON DELETE SET NULL,
+            level INTEGER DEFAULT 1,
+            orderIndex INTEGER DEFAULT 0,
+            createdAt TEXT NOT NULL
+          );
+          INSERT INTO positions_migrated (id, title, description, color, parentId, level, orderIndex, createdAt)
+          SELECT id, title, description, color, parentId, level, orderIndex, createdAt FROM positions;
+          DROP TABLE positions;
+          ALTER TABLE positions_migrated RENAME TO positions;
+        `);
+      });
+      migratePosTx();
+    }
+  } catch (e) {
+    console.warn('Warning during positions non-unique title migration:', e);
   }
 
   try {

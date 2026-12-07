@@ -77,7 +77,12 @@ export const SingleFormWorkspace: React.FC<SingleFormWorkspaceProps> = ({
         if (!trig || trig.event !== 'PROJECT_CREATED') return false;
         if (trig.recordKind === 'PROJECT' || Boolean(trig.projectTypeId)) return false;
         if (trig.formId && trig.formId !== form.id) return false;
-        if (trig.creatorPositionId && trig.creatorPositionId !== currentUser?.positionId) return false;
+        if (
+          trig.creatorPositionId &&
+          !currentUser?.structurePositions?.some((sp) => sp.positionId === trig.creatorPositionId)
+        ) {
+          return false;
+        }
         return w.steps.length > 0;
       })
       .sort((a, b) => {
@@ -98,7 +103,7 @@ export const SingleFormWorkspace: React.FC<SingleFormWorkspaceProps> = ({
     if (matchingTriggers[0]) return matchingTriggers[0].id;
     const defWf = workflows.find((w) => w.isDefault) || workflows[0];
     return defWf?.id || '';
-  }, [form.defaultWorkflowId, form.id, workflows, currentUser?.positionId]);
+  }, [form.defaultWorkflowId, form.id, workflows, currentUser?.structurePositions]);
 
   const [title, setTitle] = useState('');
   const [code, setCode] = useState('');

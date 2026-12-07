@@ -92,6 +92,10 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
       : project.currentPositionId
       ? [project.currentPositionId]
       : [];
+  const activeRefs =
+    currentStep?.config?.positionRefs && currentStep.config.positionRefs.length > 0
+      ? currentStep.config.positionRefs
+      : currentPosIds.map((pid) => ({ positionId: pid, structureId: currentStep?.structureId || null }));
   const isAssignee = Boolean(
     project.isMyWorkflowTurn ||
       (isCreatorRevisionTurn && project.createdById === currentUser.id) ||
@@ -99,7 +103,12 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
         currentStep?.config?.assigneeMode === 'CREATOR' &&
         project.createdById === currentUser.id) ||
       project.currentAssignees?.some((a) => a.id === currentUser.id) ||
-      (!isCreatorRevisionTurn && currentUser.positionId && currentPosIds.includes(currentUser.positionId))
+      (!isCreatorRevisionTurn &&
+        currentUser.structurePositions?.some((sp) =>
+          activeRefs.some(
+            (ref) => ref.positionId === sp.positionId && (!ref.structureId || sp.structureId === ref.structureId)
+          )
+        ))
   );
   const isAdminOverriding = !isAssignee && currentUser.role === 'ADMIN' && adminOverride;
   const canEditWorkflowVote = hasPerm(currentUser, 'projects.edit_workflow_vote');

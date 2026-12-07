@@ -244,50 +244,96 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
   };
 
   const structuresKey = structures
-    .map((s) => `${s.id}:${s.positionCount || 0}:${s.userCount || 0}`)
+    .map((s) => `${s.id}:${s.title}:${s.positionCount || 0}:${s.userCount || 0}`)
     .join('|');
 
   useEffect(() => {
     loadAllStructurePositions();
-  }, [structuresKey]);
+  }, [structuresKey, workflows.length]);
+
+  useEffect(() => {
+    if (modalOpen && structures.length > 0) {
+      if (!toolboxStructureId || !structures.some((s) => s.id === toolboxStructureId)) {
+        setToolboxStructureId(structures[0].id);
+      }
+      loadAllStructurePositions();
+    }
+  }, [modalOpen, structuresKey]);
 
   const makeLocalKey = () => `step_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
   const getPositionDetails = (posId: string, structureId?: string | null) => {
     const pos = positions.find((p) => p.id === posId);
-    const directUsers = users.filter((u) => u.positionId === posId);
 
-    if (structureId && structurePositionsMap[structureId]) {
-      const node = structurePositionsMap[structureId].find((sp) => sp.positionId === posId);
+    if (structureId) {
+      const structList = structurePositionsMap[structureId] || [];
+      const node = structList.find((sp) => sp.positionId === posId);
       if (node) {
-        const mergedUsersMap = new Map<string, { id: string; name: string }>();
-        directUsers.forEach((u) => mergedUsersMap.set(u.id, { id: u.id, name: u.name }));
-        (node.users || []).forEach((u) => mergedUsersMap.set(u.id, { id: u.id, name: u.name }));
-        const allNames = Array.from(mergedUsersMap.values()).map((u) => u.name);
+        const nodeUsers = node.users || [];
+        const allNames = nodeUsers.map((u) => u.name);
         return {
           id: posId,
           title: node.title || pos?.title || 'سمت سازمانی',
-          userIds: Array.from(mergedUsersMap.keys()),
-          userCount: mergedUsersMap.size,
-          userNames: allNames.length > 0 ? allNames.join('، ') : 'بدون متصدی',
+          userIds: nodeUsers.map((u) => u.id),
+          userCount: nodeUsers.length,
+          userNames: allNames.length > 0 ? allNames.join('، ') : 'بدون متصدی در این ساختار',
         };
       }
+      return {
+        id: posId,
+        title: pos?.title || 'سمت سازمانی',
+        userIds: [],
+        userCount: 0,
+        userNames: loadingStructureMap ? 'در حال بارگذاری...' : 'بدون متصدی در این ساختار',
+      };
     }
 
+    // Legacy step without structureId: aggregate only from structure_position_users across structures (never standalone users.positionId)
+    const mergedUsersMap = new Map<string, { id: string; name: string }>();
+    for (const spList of Object.values(structurePositionsMap)) {
+      for (const sp of spList) {
+        if (sp.positionId === posId) {
+          (sp.users || []).forEach((u) => mergedUsersMap.set(u.id, { id: u.id, name: u.name }));
+        }
+      }
+    }
+    const allNames = Array.from(mergedUsersMap.values()).map((u) => u.name);
     return {
       id: posId,
       title: pos?.title || 'سمت نامشخص',
-      userIds: directUsers.map((u) => u.id),
-      userCount: directUsers.length,
-      userNames: directUsers.length > 0 ? directUsers.map((u) => u.name).join('، ') : 'بدون متصدی',
+      userIds: Array.from(mergedUsersMap.keys()),
+      userCount: mergedUsersMap.size,
+      userNames: allNames.length > 0 ? allNames.join('، ') : 'بدون متصدی',
     };
+  };
+
+  const getStepPositionRefs = (
+    positionIds: string[],
+    structureId?: string | null,
+    positionRefs?: Array<{ positionId: string; structureId?: string | null }>
+  ): Array<{ positionId: string; structureId: string | null }> => {
+    if (Array.isArray(positionRefs) && positionRefs.length > 0) {
+      const dedup = new Map<string, { positionId: string; structureId: string | null }>();
+      for (const r of positionRefs) {
+        if (!r || !r.positionId) continue;
+        const sid = r.structureId !== undefined ? (r.structureId || null) : (structureId || null);
+        const key = `${r.positionId}::${sid || ''}`;
+        if (!dedup.has(key)) dedup.set(key, { positionId: r.positionId, structureId: sid });
+      }
+      if (dedup.size > 0) return Array.from(dedup.values());
+    }
+    return (positionIds || []).map((pid) => ({
+      positionId: pid,
+      structureId: structureId || null,
+    }));
   };
 
   const getStepUniqueAssignees = (
     positionIds: string[],
     structureId?: string | null,
     explicitUserIds?: string[],
-    assigneeMode?: 'POSITIONS' | 'CREATOR'
+    assigneeMode?: 'POSITIONS' | 'CREATOR',
+    positionRefs?: Array<{ positionId: string; structureId?: string | null }>
   ) => {
     if (assigneeMode === 'CREATOR') {
       return {
@@ -297,8 +343,9 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
       };
     }
     const seen = new Map<string, string>();
-    for (const pid of positionIds) {
-      const d = getPositionDetails(pid, structureId);
+    const refs = getStepPositionRefs(positionIds, structureId, positionRefs);
+    for (const ref of refs) {
+      const d = getPositionDetails(ref.positionId, ref.structureId);
       d.userIds.forEach((uid, idx) => {
         const u = users.find((x) => x.id === uid);
         seen.set(uid, u?.name || `کاربر ${idx + 1}`);
@@ -319,7 +366,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
   };
 
   const getStructureTitle = (structureId?: string | null) => {
-    if (!structureId) return 'چارت عمومی سازمان';
+    if (!structureId) return 'ساختار نامشخص';
     const found = structures.find((s) => s.id === structureId);
     return found ? found.title : 'ساختار اختصاصی';
   };
@@ -370,19 +417,20 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
     setTitle('');
     setDescription('');
     setIsDefault(false);
-    setToolboxStructureId('');
+    const defaultStructId = structures[0]?.id || '';
+    setToolboxStructureId(defaultStructId);
     setToolboxSearch('');
-    const defaultPos = positions[0]?.id ? [positions[0].id] : [];
     const pos0 = getDefaultNodePosition(0);
     setSteps([
       {
         localKey: makeLocalKey(),
         title: 'گام ۱ (بررسی اولیه)',
         structureId: null,
-        positionIds: defaultPos,
+        positionIds: [],
         description: 'سمت اولیه دریافت‌کننده پروژه',
         config: {
           assigneeMode: 'POSITIONS',
+          positionRefs: [],
           allowedActions: ['APPROVE', 'REVISION', 'REJECT'],
           actionLabels: {},
           showVotesInStatusHistory: true,
@@ -412,7 +460,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
     setSelection({ kind: 'step', idx: 0 });
     setError('');
     setModalOpen(true);
-    if (structures.length > 0 && Object.keys(structurePositionsMap).length === 0) {
+    if (structures.length > 0) {
       loadAllStructurePositions();
     }
   };
@@ -422,7 +470,8 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
     setTitle(wf.title);
     setDescription(wf.description || '');
     setIsDefault(Boolean(wf.isDefault));
-    setToolboxStructureId('');
+    const firstMappedStruct = wf.steps.find((s) => s.structureId)?.structureId || structures[0]?.id || '';
+    setToolboxStructureId(firstMappedStruct);
     setToolboxSearch('');
     const mapped: EditableStep[] = wf.steps.map((s, idx) => {
       let parsedCfg: WorkflowStepConfig = s.config || {};
@@ -441,6 +490,9 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
         : s.positionId
         ? [s.positionId]
         : [];
+      const hydratedRefs = isCreatorStep
+        ? []
+        : getStepPositionRefs(posIds, s.structureId || null, parsedCfg.positionRefs);
       const legacyRev = parsedCfg.onRevisionAction || parsedCfg.onRejectAction || 'RETURN_PREV';
       const legacyReject =
         parsedCfg.onRevisionAction !== undefined
@@ -466,6 +518,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
         description: s.description || '',
         config: {
           assigneeMode: parsedCfg.assigneeMode || 'POSITIONS',
+          positionRefs: hydratedRefs,
           taskTitle: parsedCfg.taskTitle || '',
           allowedActions: allowedActs,
           actionLabels: parsedCfg.actionLabels || {},
@@ -512,7 +565,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
     setSelection({ kind: 'step', idx: 0 });
     setError('');
     setModalOpen(true);
-    if (structures.length > 0 && Object.keys(structurePositionsMap).length === 0) {
+    if (structures.length > 0) {
       loadAllStructurePositions();
     }
   };
@@ -521,49 +574,59 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
     overrides: Partial<EditableStep> = {},
     mode: 'POSITIONS' | 'CREATOR' = 'POSITIONS'
   ): EditableStep => {
-    const structId = overrides.structureId !== undefined ? overrides.structureId : null;
+    const structId =
+      overrides.structureId !== undefined
+        ? overrides.structureId
+        : null;
     const isCreator = mode === 'CREATOR' || overrides.config?.assigneeMode === 'CREATOR';
-    const fallbackPos = positions[0]?.id || '';
     const positionIds = isCreator
       ? []
       : overrides.positionIds && overrides.positionIds.length > 0
       ? overrides.positionIds
-      : fallbackPos
-      ? [fallbackPos]
       : [];
+    const positionRefs = isCreator
+      ? []
+      : getStepPositionRefs(positionIds, structId, overrides.config?.positionRefs);
     const baseIdx = steps.length;
     const nodePos = overrides.config?.nodePosition || getDefaultNodePosition(baseIdx);
+    const baseConfig: WorkflowStepConfig = overrides.config
+      ? {
+          ...overrides.config,
+          positionRefs,
+        }
+      : {
+          assigneeMode: isCreator ? 'CREATOR' : 'POSITIONS',
+          positionRefs,
+          taskTitle: isCreator ? 'آماده ارسال به گردش کار' : '',
+          allowedActions: isCreator ? ['APPROVE'] : ['APPROVE', 'REVISION', 'REJECT'],
+          actionLabels: isCreator ? { APPROVE: 'ارسال به گردش کار' } : {},
+          showVotesInStatusHistory: true,
+          removeFromCartableAfterVote: false,
+          returnCreatorTaskTitle: 'نیاز به اصلاح',
+          hasGateway: !isCreator,
+          gatewayTitle: isCreator ? '' : `تصمیم گام ${steps.length + 1}`,
+          gatewayPos: getDefaultGatewayPosition(nodePos),
+          approveBehavior: 'ROUTE',
+          revisionBehavior: 'ROUTE',
+          rejectBehavior: 'ROUTE',
+          approvalMode: 'SINGLE',
+          voteCollectionMode: 'EARLY_DECIDE',
+          revisionMode: 'SINGLE',
+          rejectMode: 'SINGLE',
+          tieBreaker: 'REVISION',
+          approveTarget: 'NEXT_STEP',
+          onRevisionAction: 'RETURN_PREV',
+          onRejectAction: 'REJECT_PROJECT',
+          nodePosition: nodePos,
+          allowAttachmentUploadInStep: true,
+        };
     return {
       localKey: makeLocalKey(),
       title: overrides.title || (isCreator ? 'ارسال پروژه توسط ثبت‌کننده' : `گام ${steps.length + 1}`),
       structureId: isCreator ? null : structId,
       positionIds,
       description: overrides.description || '',
-      config: overrides.config || {
-        assigneeMode: isCreator ? 'CREATOR' : 'POSITIONS',
-        taskTitle: isCreator ? 'آماده ارسال به گردش کار' : '',
-        allowedActions: isCreator ? ['APPROVE'] : ['APPROVE', 'REVISION', 'REJECT'],
-        actionLabels: isCreator ? { APPROVE: 'ارسال به گردش کار' } : {},
-        showVotesInStatusHistory: true,
-        removeFromCartableAfterVote: false,
-        returnCreatorTaskTitle: 'نیاز به اصلاح',
-        hasGateway: !isCreator,
-        gatewayTitle: isCreator ? '' : `تصمیم گام ${steps.length + 1}`,
-        gatewayPos: getDefaultGatewayPosition(nodePos),
-        approveBehavior: 'ROUTE',
-        revisionBehavior: 'ROUTE',
-        rejectBehavior: 'ROUTE',
-        approvalMode: 'SINGLE',
-        voteCollectionMode: 'EARLY_DECIDE',
-        revisionMode: 'SINGLE',
-        rejectMode: 'SINGLE',
-        tieBreaker: 'REVISION',
-        approveTarget: 'NEXT_STEP',
-        onRevisionAction: 'RETURN_PREV',
-        onRejectAction: 'REJECT_PROJECT',
-        nodePosition: nodePos,
-        allowAttachmentUploadInStep: true,
-      },
+      config: baseConfig,
     };
   };
 
@@ -817,35 +880,74 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
 
   const addParallelPositionToStep = (stepIndex: number, positionId: string, structureId?: string | null) => {
     if (!positionId) return;
+    setError('');
     setSteps((prev) => {
       const copy = [...prev];
       const step = copy[stepIndex];
       if (!step) return prev;
-      if (step.positionIds.includes(positionId)) {
+      const targetStructId = structureId !== undefined ? (structureId || null) : (toolboxStructureId || null);
+      const currentRefs = getStepPositionRefs(step.positionIds, step.structureId, step.config.positionRefs);
+      const alreadyExists = currentRefs.some(
+        (r) => r.positionId === positionId && (r.structureId || null) === (targetStructId || null)
+      );
+      if (alreadyExists) {
         return prev;
       }
+      const nextRefs = [...currentRefs, { positionId, structureId: targetStructId }];
+      const nextPosIds = Array.from(new Set(nextRefs.map((r) => r.positionId)));
+      const distinctStructs = Array.from(
+        new Set(nextRefs.map((r) => r.structureId).filter((sid): sid is string => Boolean(sid)))
+      );
       const nextStructureId =
-        step.structureId && structureId && step.structureId !== structureId
-          ? null
-          : step.structureId || structureId || null;
+        distinctStructs.length === 1 && nextRefs.every((r) => r.structureId === distinctStructs[0])
+          ? distinctStructs[0]
+          : null;
       copy[stepIndex] = {
         ...step,
         structureId: nextStructureId,
-        positionIds: [...step.positionIds, positionId],
+        positionIds: nextPosIds,
+        config: {
+          ...step.config,
+          positionRefs: nextRefs,
+        },
       };
       return copy;
     });
     setSelectedStepIdx(stepIndex);
   };
 
-  const removeParallelPositionFromStep = (stepIndex: number, positionId: string) => {
+  const removeParallelPositionFromStep = (
+    stepIndex: number,
+    positionId: string,
+    structureId?: string | null
+  ) => {
     setSteps((prev) => {
       const copy = [...prev];
       const step = copy[stepIndex];
-      if (!step || step.positionIds.length <= 1) return prev;
+      if (!step) return prev;
+      const currentRefs = getStepPositionRefs(step.positionIds, step.structureId, step.config.positionRefs);
+      const nextRefs =
+        structureId !== undefined
+          ? currentRefs.filter(
+              (r) => !(r.positionId === positionId && (r.structureId || null) === (structureId || null))
+            )
+          : currentRefs.filter((r) => r.positionId !== positionId);
+      const nextPosIds = Array.from(new Set(nextRefs.map((r) => r.positionId)));
+      const distinctStructs = Array.from(
+        new Set(nextRefs.map((r) => r.structureId).filter((sid): sid is string => Boolean(sid)))
+      );
+      const nextStructureId =
+        distinctStructs.length === 1 && nextRefs.every((r) => r.structureId === distinctStructs[0])
+          ? distinctStructs[0]
+          : null;
       copy[stepIndex] = {
         ...step,
-        positionIds: step.positionIds.filter((id) => id !== positionId),
+        structureId: nextStructureId,
+        positionIds: nextPosIds,
+        config: {
+          ...step.config,
+          positionRefs: nextRefs,
+        },
       };
       return copy;
     });
@@ -933,19 +1035,6 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
     setSteps((prev) => {
       const copy = [...prev];
       const updated = { ...copy[index], [field]: value };
-
-      if (field === 'structureId') {
-        const structId = value;
-        if (structId && structurePositionsMap[structId] && structurePositionsMap[structId].length > 0) {
-          const validSet = new Set(structurePositionsMap[structId].map((sp) => sp.positionId));
-          const kept = updated.positionIds.filter((id) => validSet.has(id));
-          updated.positionIds =
-            kept.length > 0 ? kept : [structurePositionsMap[structId][0].positionId];
-        } else if (updated.positionIds.length === 0 && positions.length > 0) {
-          updated.positionIds = [positions[0].id];
-        }
-      }
-
       copy[index] = updated;
       return copy;
     });
@@ -999,7 +1088,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
         slotIdx,
         createDefaultStep({
           title: `بررسی در ${payload.title}`,
-          structureId: null,
+          structureId: payload.structureId ?? (toolboxStructureId || null),
           positionIds: [payload.positionId],
         })
       );
@@ -1014,7 +1103,11 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
     if (!payload) return;
 
     if (payload.kind === 'toolbox-position') {
-      addParallelPositionToStep(targetStepIdx, payload.positionId, null);
+      addParallelPositionToStep(
+        targetStepIdx,
+        payload.positionId,
+        payload.structureId ?? (toolboxStructureId || null)
+      );
     } else if (payload.kind === 'step-reorder' && payload.fromIndex !== targetStepIdx) {
       reorderStep(payload.fromIndex, targetStepIdx > payload.fromIndex ? targetStepIdx + 1 : targetStepIdx);
     }
@@ -1050,16 +1143,28 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
         diagram: diagramLayout,
         steps: steps.map((s, idx) => {
           const isCreator = s.config.assigneeMode === 'CREATOR';
+          const refs = isCreator
+            ? []
+            : getStepPositionRefs(s.positionIds, s.structureId, s.config.positionRefs);
+          const distinctStructs = Array.from(
+            new Set(refs.map((r) => r.structureId).filter((sid): sid is string => Boolean(sid)))
+          );
+          const resolvedStructId = isCreator
+            ? null
+            : distinctStructs.length === 1 && refs.every((r) => r.structureId === distinctStructs[0])
+            ? distinctStructs[0]
+            : null;
           return {
             id: s.id,
             title: s.title,
-            structureId: isCreator ? null : (s.structureId || null),
+            structureId: resolvedStructId,
             positionId: isCreator ? null : s.positionIds[0],
             positionIds: isCreator ? [] : s.positionIds,
             actionType: 'APPROVAL',
             description: s.description || '',
             config: {
               ...s.config,
+              positionRefs: isCreator ? undefined : refs,
               nodePosition: s.config.nodePosition || getDefaultNodePosition(idx),
             },
             stepOrder: idx + 1,
@@ -1165,18 +1270,17 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
   const filteredStructPositions = activeToolboxStructPositions.filter(
     (sp) => !qBox || sp.title.toLowerCase().includes(qBox)
   );
-  const filteredGeneralPositions = positions.filter(
-    (p) => !qBox || p.title.toLowerCase().includes(qBox)
-  );
 
-  // Available positions to add in parallel for the currently selected step
+  // Available positions to add in parallel from the currently active right-sidebar structure
   const stepCandidatePositions =
-    selectedStep?.structureId && structurePositionsMap[selectedStep.structureId]?.length > 0
-      ? structurePositionsMap[selectedStep.structureId].map((sp) => ({
+    toolboxStructureId && structurePositionsMap[toolboxStructureId]
+      ? structurePositionsMap[toolboxStructureId].map((sp) => ({
           id: sp.positionId,
           title: sp.title,
         }))
-      : positions.map((p) => ({ id: p.id, title: p.title }));
+      : structures.length === 0
+      ? positions.map((p) => ({ id: p.id, title: p.title }))
+      : [];
 
   return (
     <div className="space-y-6">
@@ -1466,13 +1570,29 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                         : st.positionId
                         ? [st.positionId]
                         : [];
+                      const stepRefs = isCreatorStep
+                        ? []
+                        : getStepPositionRefs(posIds, st.structureId, stepCfg.positionRefs);
                       const stepAssignees = getStepUniqueAssignees(
                         posIds,
                         st.structureId,
                         st.config?.userIds,
-                        stepCfg.assigneeMode
+                        stepCfg.assigneeMode,
+                        stepCfg.positionRefs
                       );
-                      const structTitle = st.structureTitle || getStructureTitle(st.structureId);
+                      const distinctStructIds = Array.from(
+                        new Set(
+                          stepRefs
+                            .map((r) => r.structureId || st.structureId || null)
+                            .filter((sid): sid is string => Boolean(sid))
+                        )
+                      );
+                      const structTitle =
+                        distinctStructIds.length > 1
+                          ? distinctStructIds.map((sid) => getStructureTitle(sid)).join(' + ')
+                          : distinctStructIds.length === 1
+                          ? getStructureTitle(distinctStructIds[0])
+                          : st.structureTitle || getStructureTitle(st.structureId);
 
                       return (
                         <React.Fragment key={st.id || idx}>
@@ -1516,7 +1636,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
 
                               {/* Scope + Decision Rule */}
                               <div className="flex flex-wrap gap-1 mb-2">
-                                {st.structureId && (
+                                {(st.structureId || distinctStructIds.length > 0) && (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-lg bg-white border border-slate-200 text-indigo-700">
                                     <FolderTree className="w-3 h-3 text-indigo-600" />
                                     {structTitle}
@@ -1609,11 +1729,11 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                                     <span>ثبت‌کننده اولیه پروژه</span>
                                   </span>
                                 ) : (
-                                  posIds.map((pid) => {
-                                    const d = getPositionDetails(pid, st.structureId);
+                                  stepRefs.map((ref, rIdx) => {
+                                    const d = getPositionDetails(ref.positionId, ref.structureId);
                                     return (
                                       <span
-                                        key={pid}
+                                        key={`${ref.positionId}-${ref.structureId || 'none'}-${rIdx}`}
                                         className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-900 bg-white px-2 py-0.5 rounded-lg border border-slate-200"
                                       >
                                         <Briefcase className="w-3 h-3 text-indigo-600 shrink-0" />
@@ -2019,30 +2139,33 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                   </div>
                 </div>
 
-                {/* Organizational Positions Palette */}
+                {/* Organizational Positions Palette (Strictly Structure-Scoped) */}
                 <div className="p-3 border-b border-slate-200 space-y-2">
                   <div className="text-[11px] font-black text-slate-800 flex items-center gap-1.5">
                     <FolderTree className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>سمت‌های سازمانی (بکشید به بوم)</span>
+                    <span>انتخاب ساختار و سمت (بکشید به بوم)</span>
                   </div>
                   <select
                     value={toolboxStructureId}
                     onChange={(e) => setToolboxStructureId(e.target.value)}
                     className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-300 text-[11px] font-bold text-indigo-950 focus:outline-none focus:border-indigo-500"
                   >
-                    <option value="">همه سمت‌ها (چارت عمومی سازمان)</option>
-                    {structures.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        ساختار: {s.title}
-                      </option>
-                    ))}
+                    {structures.length === 0 ? (
+                      <option value="">هیچ ساختاری تعریف نشده است</option>
+                    ) : (
+                      structures.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          ساختار: {s.title}
+                        </option>
+                      ))
+                    )}
                   </select>
                   <div className="relative">
                     <input
                       type="text"
                       value={toolboxSearch}
                       onChange={(e) => setToolboxSearch(e.target.value)}
-                      placeholder="جستجوی نام سمت..."
+                      placeholder="جستجوی نام سمت در این ساختار..."
                       className="w-full rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5 pr-7 text-[11px] text-slate-800 placeholder-slate-400 focus:outline-none focus:border-indigo-500 focus:bg-white"
                     />
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute right-2 top-2 pointer-events-none" />
@@ -2050,82 +2173,97 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                 </div>
 
                 <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
-                  {(toolboxStructureId && filteredStructPositions.length > 0
-                    ? filteredStructPositions.map((sp) => ({
+                  {structures.length === 0 ? (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 leading-relaxed text-center">
+                      ابتدا در بخش «ساختار سازمانی» یک ساختار و سمت‌های آن را تعریف کنید.
+                    </div>
+                  ) : loadingStructureMap && activeToolboxStructPositions.length === 0 ? (
+                    <div className="p-4 text-center text-[11px] text-slate-400">
+                      در حال بارگذاری سمت‌های ساختار...
+                    </div>
+                  ) : filteredStructPositions.length === 0 ? (
+                    <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-[11px] text-slate-500 leading-relaxed text-center">
+                      {activeToolboxStructPositions.length === 0
+                        ? 'در این ساختار هنوز سمتی تعریف نشده است. از بخش «ساختار سازمانی» سمت اضافه کنید.'
+                        : 'سمتی با این عبارت در ساختار انتخاب‌شده یافت نشد.'}
+                    </div>
+                  ) : (
+                    filteredStructPositions.map((sp) => {
+                      const item = {
                         id: sp.id,
                         positionId: sp.positionId,
                         title: sp.title,
                         userCount: sp.users?.length || 0,
                         userNames:
-                          sp.users?.length > 0 ? sp.users.map((u) => u.name).join('، ') : 'بدون متصدی',
-                      }))
-                    : filteredGeneralPositions.map((pos) => {
-                        const pd = getPositionDetails(pos.id, null);
-                        return {
-                          id: pos.id,
-                          positionId: pos.id,
-                          title: pos.title,
-                          userCount: pd.userCount,
-                          userNames: pd.userNames,
-                        };
-                      })
-                  ).map((item) => (
-                    <div
-                      key={item.id}
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.effectAllowed = 'copy';
-                        e.dataTransfer.setData('text/plain', item.positionId);
-                        setDragPayload({
-                          kind: 'toolbox-position',
-                          structureId: toolboxStructureId || null,
-                          positionId: item.positionId,
-                          title: item.title,
-                        });
-                      }}
-                      onDragEnd={clearDragState}
-                      className="p-2 rounded-lg bg-slate-50/70 border border-slate-200 hover:border-indigo-400 hover:bg-white text-[11px] flex flex-col gap-1.5 cursor-grab active:cursor-grabbing transition"
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <div className="min-w-0 flex-1">
-                          <div className="font-bold text-slate-900 truncate">{item.title}</div>
-                          <div className="text-[10px] text-slate-500 truncate tabular-nums">
-                            {item.userCount} نفر: {item.userNames}
+                          sp.users?.length > 0 ? sp.users.map((u) => u.name).join('، ') : 'بدون متصدی در این ساختار',
+                      };
+                      const canAddParallelHere =
+                        Boolean(selectedStep) &&
+                        selectedStep!.config.assigneeMode !== 'CREATOR';
+
+                      return (
+                        <div
+                          key={item.id}
+                          draggable
+                          onDragStart={(e) => {
+                            e.dataTransfer.effectAllowed = 'copy';
+                            e.dataTransfer.setData('text/plain', item.positionId);
+                            setDragPayload({
+                              kind: 'toolbox-position',
+                              structureId: toolboxStructureId || null,
+                              positionId: item.positionId,
+                              title: item.title,
+                            });
+                          }}
+                          onDragEnd={clearDragState}
+                          className="p-2 rounded-lg bg-slate-50/70 border border-slate-200 hover:border-indigo-400 hover:bg-white text-[11px] flex flex-col gap-1.5 cursor-grab active:cursor-grabbing transition"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <div className="font-bold text-slate-900 truncate">{item.title}</div>
+                              <div className="text-[10px] text-slate-500 truncate tabular-nums">
+                                {item.userCount} نفر: {item.userNames}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 justify-end">
+                            {canAddParallelHere && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  addParallelPositionToStep(
+                                    selectedStepIdx,
+                                    item.positionId,
+                                    toolboxStructureId || null
+                                  )
+                                }
+                                className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-600 hover:text-white font-bold cursor-pointer transition"
+                              >
+                                + به گام {selectedStepIdx + 1}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                insertStepAt(
+                                  steps.length,
+                                  createDefaultStep({
+                                    title: `بررسی در ${item.title}`,
+                                    structureId: toolboxStructureId || null,
+                                    positionIds: [item.positionId],
+                                  })
+                                )
+                              }
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 hover:bg-indigo-600 hover:text-white font-bold cursor-pointer transition"
+                            >
+                              + گام جدید
+                            </button>
                           </div>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-1 justify-end">
-                        {selectedStep && selectedStep.config.assigneeMode !== 'CREATOR' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              addParallelPositionToStep(selectedStepIdx, item.positionId, null)
-                            }
-                            className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-600 hover:text-white font-bold cursor-pointer transition"
-                          >
-                            + به گام {selectedStepIdx + 1}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            insertStepAt(
-                              steps.length,
-                              createDefaultStep({
-                                title: `بررسی در ${item.title}`,
-                                structureId: null,
-                                positionIds: [item.positionId],
-                              })
-                            )
-                          }
-                          className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 hover:bg-indigo-600 hover:text-white font-bold cursor-pointer transition"
-                        >
-                          + گام جدید
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                      );
+                    })
+                  )}
                 </div>
               </aside>
 
@@ -2156,6 +2294,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                         newIdx,
                         createDefaultStep(
                           {
+                            structureId: null,
                             config: {
                               assigneeMode: mode === 'CREATOR' ? 'CREATOR' : 'POSITIONS',
                               taskTitle: mode === 'CREATOR' ? 'آماده ارسال به گردش کار' : '',
@@ -2187,25 +2326,28 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                     }}
                     onAutoLayout={handleAutoLayoutBpmn}
                     getPositionTitle={(pid, structId) => getPositionDetails(pid, structId).title}
+                    getStructureTitle={getStructureTitle}
                     getStepAssigneeCount={(st) =>
                       getStepUniqueAssignees(
                         st.positionIds,
                         st.structureId,
                         st.config.userIds,
-                        st.config.assigneeMode
+                        st.config.assigneeMode,
+                        st.config.positionRefs
                       ).count
                     }
                     dragPayload={dragPayload}
-                    onDropPositionAtCanvas={(positionId, posTitle, pos) => {
-                      const newIdx = steps.length;
+                    onDropPositionAtCanvas={(positionId, posTitle, pos, droppedStructureId) => {
+                      const resolvedStructId = droppedStructureId ?? (toolboxStructureId || null);
                       insertStepAt(
-                        newIdx,
+                        steps.length,
                         createDefaultStep({
                           title: `بررسی در ${posTitle}`,
-                          structureId: null,
+                          structureId: resolvedStructId,
                           positionIds: [positionId],
                           config: {
                             assigneeMode: 'POSITIONS',
+                            positionRefs: [{ positionId, structureId: resolvedStructId }],
                             allowedActions: ['APPROVE', 'REVISION', 'REJECT'],
                             actionLabels: {},
                             showVotesInStatusHistory: true,
@@ -2230,8 +2372,12 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                         })
                       );
                     }}
-                    onDropPositionOnStep={(targetIdx, positionId) =>
-                      addParallelPositionToStep(targetIdx, positionId, null)
+                    onDropPositionOnStep={(targetIdx, positionId, droppedStructureId) =>
+                      addParallelPositionToStep(
+                        targetIdx,
+                        positionId,
+                        droppedStructureId ?? (toolboxStructureId || null)
+                      )
                     }
                     onDropNotificationAt={handleCreateNotificationRule}
                     onDeleteNotification={handleDeleteNotificationRule}
@@ -2264,8 +2410,10 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                           st.positionIds,
                           st.structureId,
                           st.config.userIds,
-                          st.config.assigneeMode
+                          st.config.assigneeMode,
+                          st.config.positionRefs
                         );
+                        const stepRefs = getStepPositionRefs(st.positionIds, st.structureId, st.config.positionRefs);
                         const isBeingDragged =
                           dragPayload?.kind === 'step-reorder' && dragPayload.fromIndex === idx;
                         const isParallelDropActive =
@@ -2343,13 +2491,22 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                                   {idx + 1}
                                 </span>
                                 <div className="min-w-0 flex-1 space-y-1">
-                                  <div className="text-xs font-black text-slate-900 truncate">
-                                    {st.title || `گام ${idx + 1}`}
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <div className="text-xs font-black text-slate-900 truncate">
+                                      {st.title || `گام ${idx + 1}`}
+                                    </div>
+                                    {st.config.assigneeMode !== 'CREATOR' && st.structureId && (
+                                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
+                                        {getStructureTitle(st.structureId)}
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="text-[11px] text-slate-600">
                                     {st.config.assigneeMode === 'CREATOR'
                                       ? 'ثبت‌کننده اولیه پروژه'
-                                      : `${st.positionIds.map((pid) => getPositionDetails(pid, st.structureId).title).join('، ')} (${assignees.count} نفر)`}
+                                      : stepRefs.length === 0
+                                      ? 'بدون سمت (سمت را از سایدبار راست بکشید)'
+                                      : `${stepRefs.map((ref) => getPositionDetails(ref.positionId, ref.structureId).title).join('، ')} (${assignees.count} نفر)`}
                                   </div>
                                 </div>
                               </div>
@@ -2733,14 +2890,25 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                   {/* 2. STEP INSPECTOR */}
                   {selection.kind === 'step' && selectedStep && (() => {
                     const isCreatorStep = selectedStep.config.assigneeMode === 'CREATOR';
+                    const selectedStepRefs = getStepPositionRefs(
+                      selectedStep.positionIds,
+                      selectedStep.structureId,
+                      selectedStep.config.positionRefs
+                    );
                     const inspectorAssignees = getStepUniqueAssignees(
                       selectedStep.positionIds,
                       selectedStep.structureId,
                       selectedStep.config.userIds,
-                      selectedStep.config.assigneeMode
+                      selectedStep.config.assigneeMode,
+                      selectedStep.config.positionRefs
                     );
                     const availableToAddParallel = stepCandidatePositions.filter(
-                      (p) => !selectedStep.positionIds.includes(p.id)
+                      (p) =>
+                        !selectedStepRefs.some(
+                          (r) =>
+                            r.positionId === p.id &&
+                            (r.structureId || null) === (toolboxStructureId || null)
+                        )
                     );
                     const allowedActions: WorkflowActionKey[] =
                       Array.isArray(selectedStep.config.allowedActions) &&
@@ -2800,130 +2968,113 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                             دریافت‌کننده کارتابل این گام:
                           </label>
                           <div className="grid grid-cols-2 gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const fallbackPos =
-                                  selectedStep.positionIds.length > 0
-                                    ? selectedStep.positionIds
-                                    : positions[0]?.id
-                                    ? [positions[0].id]
-                                    : [];
-                                setSteps((prev) => {
-                                  const copy = [...prev];
-                                  copy[selectedStepIdx] = {
-                                    ...copy[selectedStepIdx],
-                                    positionIds: fallbackPos,
-                                    config: {
-                                      ...copy[selectedStepIdx].config,
-                                      assigneeMode: 'POSITIONS',
-                                    },
-                                  };
-                                  return copy;
-                                });
-                              }}
-                              className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
-                                !isCreatorStep
-                                  ? 'bg-indigo-600 text-white border-indigo-600'
-                                  : 'bg-white text-slate-700 border-slate-300'
-                              }`}
-                            >
-                              سمت / کاربر سازمانی
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleStepConfigChange(selectedStepIdx, 'assigneeMode', 'CREATOR')
-                              }
-                              className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
-                                isCreatorStep
-                                  ? 'bg-amber-600 text-white border-amber-600'
-                                  : 'bg-white text-slate-700 border-slate-300'
-                              }`}
-                            >
-                              ثبت‌کننده اولیه پروژه
-                            </button>
-                          </div>
-
-                          {isCreatorStep ? (
-                            <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-950 leading-relaxed">
-                              این گام به‌صورت خودکار فقط در کارتابل کاربری که پروژه را ثبت کرده قرار می‌گیرد.
-                            </div>
-                          ) : (
-                            <div className="space-y-2.5 pt-1">
-                              <div>
-                                <label className="block text-[10px] font-bold text-slate-600 mb-1">
-                                  محدودیت ساختار (اختیاری):
-                                </label>
-                                <select
-                                  value={selectedStep.structureId || ''}
-                                  onChange={(e) =>
-                                    handleStepChange(selectedStepIdx, 'structureId', e.target.value || null)
-                                  }
-                                  className="w-full rounded-lg bg-white border border-slate-300 px-2.5 py-1.5 text-[11px] font-bold text-indigo-900"
-                                >
-                                  <option value="">همه ساختارها (چارت اصلی و ساختارها)</option>
-                                  {structures.map((s) => (
-                                    <option key={s.id} value={s.id}>
-                                      فقط ساختار: {s.title}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              <div className="flex flex-wrap gap-1">
-                                {selectedStep.positionIds.map((pid) => {
-                                  const posD = getPositionDetails(pid, selectedStep.structureId);
-                                  return (
-                                    <span
-                                      key={pid}
-                                      className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-lg bg-white border border-indigo-200 text-slate-800"
-                                    >
-                                      <Briefcase className="w-3 h-3 text-indigo-600 shrink-0" />
-                                      <span>{posD.title}</span>
-                                      <span className="text-[10px] text-indigo-600 tabular-nums">
-                                        ({posD.userCount})
-                                      </span>
-                                      {selectedStep.positionIds.length > 1 && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            removeParallelPositionFromStep(selectedStepIdx, pid)
-                                          }
-                                          className="text-slate-400 hover:text-rose-600 cursor-pointer"
-                                        >
-                                          <X className="w-3 h-3" />
-                                        </button>
-                                      )}
-                                    </span>
-                                  );
-                                })}
-                              </div>
-
-                              <select
-                                value=""
-                                onChange={(e) => {
-                                  if (e.target.value) {
-                                    addParallelPositionToStep(
-                                      selectedStepIdx,
-                                      e.target.value,
-                                      selectedStep.structureId
-                                    );
-                                  }
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSteps((prev) => {
+                                    const copy = [...prev];
+                                    copy[selectedStepIdx] = {
+                                      ...copy[selectedStepIdx],
+                                      config: {
+                                        ...copy[selectedStepIdx].config,
+                                        assigneeMode: 'POSITIONS',
+                                      },
+                                    };
+                                    return copy;
+                                  });
                                 }}
-                                disabled={availableToAddParallel.length === 0}
-                                className="w-full rounded-lg bg-white border border-slate-300 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 disabled:opacity-50"
+                                className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+                                  !isCreatorStep
+                                    ? 'bg-indigo-600 text-white border-indigo-600'
+                                    : 'bg-white text-slate-700 border-slate-300'
+                                }`}
                               >
-                                <option value="">+ افزودن سمت هم‌زمان به این گام...</option>
-                                {availableToAddParallel.map((p) => {
-                                  const pd = getPositionDetails(p.id, selectedStep.structureId);
-                                  return (
-                                    <option key={p.id} value={p.id}>
-                                      {p.title} ({pd.userCount} نفر)
-                                    </option>
-                                  );
-                                })}
-                              </select>
+                                سمت / کاربر سازمانی
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleStepConfigChange(selectedStepIdx, 'assigneeMode', 'CREATOR')
+                                }
+                                className={`py-1.5 px-2 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+                                  isCreatorStep
+                                    ? 'bg-amber-600 text-white border-amber-600'
+                                    : 'bg-white text-slate-700 border-slate-300'
+                                }`}
+                              >
+                                ثبت‌کننده اولیه پروژه
+                              </button>
+                            </div>
+
+                            {isCreatorStep ? (
+                              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-950 leading-relaxed">
+                                این گام به‌صورت خودکار فقط در کارتابل کاربری که پروژه را ثبت کرده قرار می‌گیرد.
+                              </div>
+                            ) : (
+                              <div className="space-y-2.5 pt-1">
+                                <div className="flex flex-wrap gap-1">
+                                  {selectedStepRefs.length === 0 ? (
+                                    <span className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1">
+                                      سمت را از سایدبار راست روی این گام بکشید یا از فهرست زیر اضافه کنید.
+                                    </span>
+                                  ) : (
+                                    selectedStepRefs.map((ref, refIdx) => {
+                                      const posD = getPositionDetails(ref.positionId, ref.structureId);
+                                      return (
+                                        <span
+                                          key={`${ref.positionId}-${ref.structureId || 'none'}-${refIdx}`}
+                                          className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-lg bg-white border border-indigo-200 text-slate-800"
+                                          title={posD.userNames}
+                                        >
+                                          <Briefcase className="w-3 h-3 text-indigo-600 shrink-0" />
+                                          <span>{posD.title}</span>
+                                          <span className="text-[10px] text-indigo-600 tabular-nums">
+                                            ({posD.userCount})
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              removeParallelPositionFromStep(
+                                                selectedStepIdx,
+                                                ref.positionId,
+                                                ref.structureId
+                                              )
+                                            }
+                                            className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                                            title="حذف سمت از این گام"
+                                          >
+                                            <X className="w-3 h-3" />
+                                          </button>
+                                        </span>
+                                      );
+                                    })
+                                  )}
+                                </div>
+
+                                <select
+                                  value=""
+                                  onChange={(e) => {
+                                    if (e.target.value) {
+                                      addParallelPositionToStep(
+                                        selectedStepIdx,
+                                        e.target.value,
+                                        toolboxStructureId || null
+                                      );
+                                    }
+                                  }}
+                                  disabled={availableToAddParallel.length === 0}
+                                  className="w-full rounded-lg bg-white border border-slate-300 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 disabled:opacity-50"
+                                >
+                                  <option value="">+ افزودن سمت هم‌زمان به این گام...</option>
+                                  {availableToAddParallel.map((p) => {
+                                    const pd = getPositionDetails(p.id, toolboxStructureId || null);
+                                    return (
+                                      <option key={p.id} value={p.id}>
+                                        {p.title} ({pd.userCount} نفر)
+                                      </option>
+                                    );
+                                  })}
+                                </select>
 
                               <div className="pt-1 border-t border-slate-200 space-y-1.5">
                                 <span className="block text-[10px] font-bold text-slate-600">
@@ -4033,14 +4184,24 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                       updateRule({ targetUserIds: next });
                     };
 
-                    const notifCandidatePositions =
-                      rule.targetStructureId &&
-                      structurePositionsMap[rule.targetStructureId]?.length > 0
-                        ? structurePositionsMap[rule.targetStructureId].map((sp) => ({
-                            id: sp.positionId,
-                            title: sp.title,
-                          }))
-                        : positions.map((p) => ({ id: p.id, title: p.title }));
+                    const notifCandidatePositions = (() => {
+                      if (toolboxStructureId && structurePositionsMap[toolboxStructureId]?.length > 0) {
+                        return structurePositionsMap[toolboxStructureId].map((sp) => ({
+                          id: sp.positionId,
+                          title: sp.title,
+                        }));
+                      }
+                      const dedup = new Map<string, string>();
+                      for (const list of Object.values(structurePositionsMap)) {
+                        for (const sp of list) {
+                          if (!dedup.has(sp.positionId)) dedup.set(sp.positionId, sp.title);
+                        }
+                      }
+                      if (dedup.size > 0) {
+                        return Array.from(dedup.entries()).map(([id, title]) => ({ id, title }));
+                      }
+                      return positions.map((p) => ({ id: p.id, title: p.title }));
+                    })();
 
                     return (
                       <div className="space-y-4">
@@ -4313,20 +4474,6 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
 
                           {rule.recipientModes.includes('SPECIFIC_POSITIONS') && (
                             <div className="p-2.5 rounded-lg bg-white border border-sky-200 space-y-2">
-                              <select
-                                value={rule.targetStructureId || ''}
-                                onChange={(e) =>
-                                  updateRule({ targetStructureId: e.target.value || null })
-                                }
-                                className="w-full rounded-lg bg-slate-50 border border-slate-300 px-2 py-1 text-[11px] font-bold text-slate-800"
-                              >
-                                <option value="">همه ساختارها (و سمت اصلی کاربران)</option>
-                                {structures.map((s) => (
-                                  <option key={s.id} value={s.id}>
-                                    فقط ساختار: {s.title}
-                                  </option>
-                                ))}
-                              </select>
                               <div className="max-h-32 overflow-y-auto space-y-1">
                                 {notifCandidatePositions.map((p) => (
                                   <label

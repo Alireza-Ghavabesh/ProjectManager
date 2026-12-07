@@ -122,7 +122,9 @@ export const OrgHierarchyChart: React.FC<OrgHierarchyChartProps> = ({
 
   // Recursive Tree Node Renderer
   const renderTreeNode = (node: Position & { children?: any[] }, depth: number = 0) => {
-    const nodeUsers = users.filter((u) => u.positionId === node.id);
+    const nodeUsers = users.filter((u) =>
+      u.structurePositions?.some((sp) => sp.positionId === node.id)
+    );
     const hasChildren = node.children && node.children.length > 0;
 
     return (

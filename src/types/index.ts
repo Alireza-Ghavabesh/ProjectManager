@@ -307,6 +307,10 @@ export interface WorkflowStepConfig {
   customActionLabel?: string;
   color?: string;
   userIds?: string[];
+  positionRefs?: Array<{
+    positionId: string;
+    structureId?: string | null;
+  }>;
   nodePosition?: { x: number; y: number };
   requireAttachment?: boolean;
   requireNewAttachmentInStep?: boolean;
