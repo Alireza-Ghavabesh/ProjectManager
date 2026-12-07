@@ -15,18 +15,52 @@ const isProductionRuntime =
   process.argv.includes('--prod');
 
 function resolveDatabasePath(): string {
+  const devDbPath = path.join(projectRoot, 'council.db');
+  const buildDataDir = path.join(projectRoot, 'build-data');
+  const buildDbPath = path.join(buildDataDir, 'council.db');
+
   const customPath = process.env.DB_PATH?.trim();
   if (customPath) {
-    return path.isAbsolute(customPath) ? customPath : path.resolve(projectRoot, customPath);
+    const resolvedCustomPath = path.isAbsolute(customPath)
+      ? customPath
+      : path.resolve(projectRoot, customPath);
+    try {
+      fs.mkdirSync(path.dirname(resolvedCustomPath), { recursive: true });
+    } catch (e) {}
+
+    // If DB_PATH points to a brand-new location, migrate the active existing DB cleanly instead of booting empty
+    if (!fs.existsSync(resolvedCustomPath)) {
+      const migrationSource =
+        isProductionRuntime && fs.existsSync(buildDbPath)
+          ? buildDbPath
+          : fs.existsSync(devDbPath)
+          ? devDbPath
+          : fs.existsSync(buildDbPath)
+          ? buildDbPath
+          : null;
+
+      if (migrationSource && path.resolve(migrationSource) !== path.resolve(resolvedCustomPath)) {
+        try {
+          const srcDb = new DatabaseSync(migrationSource);
+          try {
+            srcDb.exec('PRAGMA busy_timeout = 5000;');
+            const escaped = resolvedCustomPath.replace(/'/g, "''");
+            srcDb.exec(`VACUUM INTO '${escaped}'`);
+          } finally {
+            srcDb.close();
+          }
+          console.log(`[db] Migrated existing database from ${migrationSource} to DB_PATH=${resolvedCustomPath}`);
+        } catch (err) {
+          console.warn(`[db] Could not auto-migrate existing database to DB_PATH=${resolvedCustomPath}:`, err);
+        }
+      }
+    }
+    return resolvedCustomPath;
   }
 
-  const devDbPath = path.join(projectRoot, 'council.db');
   if (!isProductionRuntime) {
     return devDbPath;
   }
-
-  const buildDataDir = path.join(projectRoot, 'build-data');
-  const buildDbPath = path.join(buildDataDir, 'council.db');
 
   // If production build DB doesn't exist yet, create a WAL-safe snapshot from dev DB automatically
   if (!fs.existsSync(buildDbPath) && fs.existsSync(devDbPath)) {
@@ -1101,7 +1135,7 @@ function seedInitialData() {
         now
       );
     } else {
-      db.prepare("UPDATE users SET password = 'hesoyam123', role = 'ADMIN', hasCustomPermissions = 1 WHERE username = 'ghavabesh'").run();
+      db.prepare("UPDATE users SET role = 'ADMIN', hasCustomPermissions = 1 WHERE username = 'ghavabesh'").run();
     }
 
     // Grant standard permissions explicitly to usr-ghavabesh in user_permissions (never auto-grant manual_approve)

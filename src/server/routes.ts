@@ -33,7 +33,10 @@ import { getSystemDocumentationData } from './docsContent.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '../../');
-const uploadsDir = path.resolve(projectRoot, 'uploads');
+const customUploadsDir = process.env.UPLOADS_DIR?.trim();
+const uploadsDir = customUploadsDir
+  ? (path.isAbsolute(customUploadsDir) ? customUploadsDir : path.resolve(projectRoot, customUploadsDir))
+  : path.resolve(projectRoot, 'uploads');
 if (!fs.existsSync(uploadsDir)) {
   try {
     fs.mkdirSync(uploadsDir, { recursive: true });

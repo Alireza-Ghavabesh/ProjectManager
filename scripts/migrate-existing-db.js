@@ -9,19 +9,43 @@
 
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
 import { DatabaseSync } from 'node:sqlite';
 
-let targetDbPath = process.argv[2];
-if (!targetDbPath) {
-  if (fs.existsSync(path.resolve(process.cwd(), 'council.db'))) {
-    targetDbPath = path.resolve(process.cwd(), 'council.db');
-  } else if (fs.existsSync(path.resolve(process.cwd(), 'database.sqlite'))) {
-    targetDbPath = path.resolve(process.cwd(), 'database.sqlite');
-  } else {
-    targetDbPath = path.resolve(process.cwd(), 'council.db');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const projectRoot = path.resolve(__dirname, '..');
+
+for (const envName of ['.env', '.env.local']) {
+  const envPath = path.join(projectRoot, envName);
+  if (fs.existsSync(envPath)) {
+    dotenv.config({ path: envPath, override: true });
   }
 }
 
+const explicitArg = process.argv[2];
+const customDbEnv = process.env.DB_PATH?.trim();
+const customDbPath = customDbEnv
+  ? (path.isAbsolute(customDbEnv) ? customDbEnv : path.resolve(projectRoot, customDbEnv))
+  : null;
+
+const targetPaths = [];
+if (explicitArg) {
+  targetPaths.push(path.isAbsolute(explicitArg) ? explicitArg : path.resolve(process.cwd(), explicitArg));
+} else if (customDbPath && fs.existsSync(customDbPath)) {
+  targetPaths.push(customDbPath);
+} else {
+  const buildDb = path.join(projectRoot, 'build-data', 'council.db');
+  const rootDb = path.join(projectRoot, 'council.db');
+  const legacyDb = path.join(projectRoot, 'database.sqlite');
+  if (fs.existsSync(buildDb)) targetPaths.push(buildDb);
+  if (fs.existsSync(rootDb)) targetPaths.push(rootDb);
+  if (targetPaths.length === 0 && fs.existsSync(legacyDb)) targetPaths.push(legacyDb);
+  if (targetPaths.length === 0) targetPaths.push(rootDb);
+}
+
+for (const targetDbPath of targetPaths) {
 console.log('======================================================');
 console.log('🔄 Starting Safe SQLite Database Migration');
 console.log('======================================================');
@@ -221,7 +245,7 @@ try {
     `).run('usr-ghavabesh', 'ghavabesh', 'hesoyam123', 'علیرضا غوابش (مدیر ارشد سامانه)', 'ADMIN', 'pos-root', '09120000000', now);
     console.log('  👑 Root Super-admin [ghavabesh] created with full privileges.');
   } else {
-    db.prepare("UPDATE users SET password = 'hesoyam123', role = 'ADMIN', hasCustomPermissions = 1 WHERE username = 'ghavabesh'").run();
+    db.prepare("UPDATE users SET role = 'ADMIN', hasCustomPermissions = 1 WHERE username = 'ghavabesh'").run();
   }
 
   const allPerms = db.prepare('SELECT code FROM permissions').all();
@@ -254,6 +278,10 @@ try {
 try {
   db.exec('PRAGMA foreign_keys = ON;');
 } catch (e) {}
+try {
+  db.close();
+} catch (e) {}
+}
 
 console.log('\n🎉 Database migration finished successfully with ZERO data loss!');
-console.log('You can now start your server using: npm run dev\n');
+console.log('You can now start your server using: npm run start (or npm run dev)\n');

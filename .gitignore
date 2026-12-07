@@ -13,6 +13,7 @@ coverage/
 *.db-wal
 *.db-shm
 council.db*
+build-data/
 
 # Uploaded files
 uploads/

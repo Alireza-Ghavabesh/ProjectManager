@@ -11,6 +11,19 @@ const sourceDbPath = path.join(projectRoot, 'council.db');
 const buildDataDir = path.join(projectRoot, 'build-data');
 const targetDbPath = path.join(buildDataDir, 'council.db');
 
+const forceCopy =
+  process.argv.includes('--force') ||
+  process.env.FORCE_BUILD_DB_COPY === '1' ||
+  process.env.FORCE_BUILD_DB_COPY === 'true';
+
+if (!forceCopy && fs.existsSync(targetDbPath)) {
+  const sizeKb = Math.round(fs.statSync(targetDbPath).size / 1024);
+  console.log(
+    `[build-db] Existing build-data/council.db (${sizeKb} KB) found; preserving production database (pass --force to overwrite).`
+  );
+  process.exit(0);
+}
+
 if (!fs.existsSync(sourceDbPath)) {
   console.log('[build-db] No dev council.db found at project root; skipping database copy.');
   process.exit(0);
@@ -18,7 +31,7 @@ if (!fs.existsSync(sourceDbPath)) {
 
 fs.mkdirSync(buildDataDir, { recursive: true });
 
-// Remove any stale WAL/SHM or old DB file before creating a clean snapshot
+// Remove any stale WAL/SHM or old DB file before creating a clean snapshot (only when creating fresh or --force)
 for (const suffix of ['', '-wal', '-shm']) {
   const stalePath = `${targetDbPath}${suffix}`;
   if (fs.existsSync(stalePath)) {
