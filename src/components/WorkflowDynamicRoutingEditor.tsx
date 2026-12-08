@@ -48,17 +48,19 @@ interface WorkflowDynamicRoutingEditorProps {
 }
 
 const DEFAULT_DYNAMIC_CFG: WorkflowDynamicRoutingConfig = {
-  targetScope: 'BOTH_STEPS_AND_POSITIONS',
+  targetScope: 'ALLOWED_POSITIONS',
   allowedPositionRefs: [],
   allowedStepOrders: [],
   allowPickUsers: true,
-  allowMultipleTargets: true,
-  allowCreatorTarget: true,
-  allowEndApproved: true,
+  allowMultipleTargets: false,
+  allowCreatorTarget: false,
+  allowEndApproved: false,
   defaultAfterAction: 'RETURN_TO_SENDER_STEP',
-  allowSenderChooseAfterAction: true,
-  allowCustomTaskTitle: true,
-  promptTitle: '',
+  allowSenderChooseAfterAction: false,
+  allowCustomTaskTitle: false,
+  promptTitle: 'انتخاب شخص بررسی‌کننده بعدی',
+  pickerDisplayMode: 'SIMPLE_PERSONS',
+  customButtonLabel: '',
 };
 
 export const WorkflowDynamicRoutingEditor: React.FC<WorkflowDynamicRoutingEditorProps> = ({
@@ -225,6 +227,56 @@ export const WorkflowDynamicRoutingEditor: React.FC<WorkflowDynamicRoutingEditor
           <span>تنظیمات انتخاب پویای مقصد در کارتابل</span>
         </div>
 
+        {/* Custom Button Label */}
+        <div className="p-2 rounded-lg bg-emerald-50/70 border border-emerald-200 space-y-1">
+          <label className="block text-[10px] font-black text-emerald-950">
+            متن دکمه اقدام / ارجاع در کارتابل:
+          </label>
+          <input
+            type="text"
+            value={dyn.customButtonLabel || stepConfig.actionLabels?.APPROVE || ''}
+            onChange={(e) => {
+              const val = e.target.value;
+              updateDyn({ customButtonLabel: val });
+              onPatchConfig({
+                actionLabels: {
+                  ...(stepConfig.actionLabels || {}),
+                  APPROVE: val,
+                },
+                customSubmitButtonLabel: val,
+              });
+            }}
+            placeholder="مثلاً: ارسال به کارشناس بعدی، ارجاع، تایید و ارسال"
+            className="w-full rounded-lg bg-white border border-emerald-300 px-2.5 py-1.5 text-[11px] font-bold text-slate-900 focus:outline-none focus:border-emerald-500"
+          />
+          <span className="text-[9px] text-emerald-800 block">
+            این متن دقیقاً روی دکمه کارتابل و دکمه تایید نهایی داخل پنجره نمایش داده می‌شود.
+          </span>
+        </div>
+
+        {/* Picker Display Mode: Simple vs Explorer */}
+        <div>
+          <label className="block text-[10px] font-bold text-slate-700 mb-1">
+            نحوه نمایش به کاربر در کارتابل:
+          </label>
+          <select
+            value={dyn.pickerDisplayMode || 'SIMPLE_PERSONS'}
+            onChange={(e) =>
+              updateDyn({
+                pickerDisplayMode: e.target.value as WorkflowDynamicRoutingConfig['pickerDisplayMode'],
+              })
+            }
+            className="w-full rounded-lg bg-white border border-indigo-200 px-2 py-1.5 text-[11px] font-bold text-slate-900"
+          >
+            <option value="SIMPLE_PERSONS">
+              ساده و تمیز: فقط نمایش اسامی اشخاص جهت انتخاب + دکمه ارجاع (بدون جزییات فنی)
+            </option>
+            <option value="FULL_EXPLORER">
+              پیشرفته: کاوشگر کامل ساختارها و سمت‌ها
+            </option>
+          </select>
+        </div>
+
         <div>
           <label className="block text-[10px] font-bold text-slate-700 mb-1">
             عنوان / راهنمای انتخاب مقصد برای کاربر (اختیاری):
@@ -233,7 +285,7 @@ export const WorkflowDynamicRoutingEditor: React.FC<WorkflowDynamicRoutingEditor
             type="text"
             value={dyn.promptTitle || ''}
             onChange={(e) => updateDyn({ promptTitle: e.target.value })}
-            placeholder="مثلاً: واحد یا سمت بررسی‌کننده بعدی را مشخص کنید"
+            placeholder="مثلاً: انتخاب کارشناس بررسی‌کننده بعدی"
             className="w-full rounded-lg bg-white border border-indigo-200 px-2.5 py-1.5 text-[11px] text-slate-900"
           />
         </div>
@@ -243,7 +295,7 @@ export const WorkflowDynamicRoutingEditor: React.FC<WorkflowDynamicRoutingEditor
             دامنه انتخاب‌های مجاز برای کاربر در این مرحله:
           </label>
           <select
-            value={dyn.targetScope || 'BOTH_STEPS_AND_POSITIONS'}
+            value={dyn.targetScope || 'ALLOWED_POSITIONS'}
             onChange={(e) =>
               updateDyn({
                 targetScope: e.target.value as WorkflowDynamicRoutingConfig['targetScope'],
@@ -251,9 +303,9 @@ export const WorkflowDynamicRoutingEditor: React.FC<WorkflowDynamicRoutingEditor
             }
             className="w-full rounded-lg bg-white border border-indigo-200 px-2 py-1.5 text-[11px] font-bold text-slate-900"
           >
+            <option value="ALLOWED_POSITIONS">فقط سمت‌های مجاز مشخص‌شده در زیر (پیشنهادی)</option>
             <option value="BOTH_STEPS_AND_POSITIONS">همه سمت‌های سازمانی + گام‌های گردش کار</option>
             <option value="ALL_POSITIONS">همه سمت‌های سازمانی (در هر ساختار)</option>
-            <option value="ALLOWED_POSITIONS">فقط سمت‌های مجاز مشخص‌شده در زیر</option>
             <option value="WORKFLOW_STEPS">فقط گام‌های تعریف‌شده همین گردش کار</option>
           </select>
         </div>
@@ -261,31 +313,48 @@ export const WorkflowDynamicRoutingEditor: React.FC<WorkflowDynamicRoutingEditor
         {dyn.targetScope === 'ALLOWED_POSITIONS' && (
           <div className="p-2 rounded-lg bg-white border border-indigo-200 space-y-2">
             <div className="text-[10px] font-bold text-indigo-900">
-              سمت‌های مجاز برای انتخاب (ساختار فعال راست: {activeStructureTitle}):
+              سمت‌های مجاز برای انتخاب متصدی (ساختار فعال راست: {activeStructureTitle}):
             </div>
             {allowedRefs.length > 0 && (
-              <div className="flex flex-wrap gap-1">
-                {allowedRefs.map((ref, idx) => (
-                  <span
-                    key={`${ref.positionId}-${ref.structureId || 'any'}-${idx}`}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-[10px] font-bold text-indigo-950"
-                  >
-                    <Briefcase className="w-2.5 h-2.5 text-indigo-600" />
-                    <span>{getPositionTitle(ref.positionId, ref.structureId)}</span>
-                    {ref.structureId && (
-                      <span className="text-[9px] text-indigo-600">
-                        ({getStructureTitle(ref.structureId)})
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => removeAllowedPosRef(idx)}
-                      className="text-slate-400 hover:text-rose-600 cursor-pointer"
+              <div className="space-y-1.5">
+                {allowedRefs.map((ref, idx) => {
+                  const node = ref.structureId && structurePositionsMap[ref.structureId]
+                    ? structurePositionsMap[ref.structureId].find((sp) => sp.positionId === ref.positionId)
+                    : null;
+                  const memberNames = node?.users && node.users.length > 0
+                    ? node.users.map((u) => u.name).join('، ')
+                    : null;
+                  return (
+                    <div
+                      key={`${ref.positionId}-${ref.structureId || 'any'}-${idx}`}
+                      className="p-1.5 rounded-lg bg-indigo-50/70 border border-indigo-200 flex items-center justify-between gap-2 text-[10px]"
                     >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
-                ))}
+                      <div className="min-w-0">
+                        <div className="font-bold text-indigo-950 flex items-center gap-1">
+                          <Briefcase className="w-3 h-3 text-indigo-600 shrink-0" />
+                          <span className="truncate">{getPositionTitle(ref.positionId, ref.structureId)}</span>
+                          {ref.structureId && (
+                            <span className="text-[9px] text-indigo-600">
+                              ({getStructureTitle(ref.structureId)})
+                            </span>
+                          )}
+                        </div>
+                        {memberNames && (
+                          <div className="text-[9px] text-slate-600 truncate mt-0.5">
+                            متصدیان ({node?.users?.length || 0} نفر): <strong className="text-emerald-800">{memberNames}</strong>
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeAllowedPosRef(idx)}
+                        className="text-slate-400 hover:text-rose-600 cursor-pointer p-1 shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
             <select

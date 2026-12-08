@@ -3643,10 +3643,32 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                           )}
                         </div>
 
+                        {/* Custom Main Action Button Title */}
+                        <div className="p-2.5 rounded-xl bg-emerald-50/80 border border-emerald-300 space-y-1.5">
+                          <div className="flex items-center justify-between gap-1 text-[11px] font-black text-emerald-950">
+                            <span>متن دکمه اقدام / ارجاع در کارتابل:</span>
+                            <span className="text-[10px] text-emerald-700 font-semibold">دکمه اصلی ارسال پرونده</span>
+                          </div>
+                          <input
+                            type="text"
+                            value={selectedStep.config.actionLabels?.APPROVE || selectedStep.config.customSubmitButtonLabel || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setActionLabel('APPROVE', val);
+                              handleStepConfigChange(selectedStepIdx, 'customSubmitButtonLabel', val);
+                            }}
+                            placeholder="مثلاً: ارسال به کارشناس بعدی، ارجاع، تایید و ارسال"
+                            className="w-full rounded-lg bg-white border border-emerald-300 px-2.5 py-1.5 text-[11px] font-bold text-slate-900 focus:outline-none focus:border-emerald-500 shadow-2xs"
+                          />
+                          <p className="text-[9.5px] text-emerald-800 leading-relaxed">
+                            این عنوان روی دکمه کارت در کارتابل و همچنین دکمه تایید نهایی داخل پنجره اقدام نمایش داده می‌شود.
+                          </p>
+                        </div>
+
                         {/* Allowed Actions & Custom Button Titles */}
                         <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
                           <label className="block text-[11px] font-bold text-slate-800">
-                            اقدامات مجاز در کارتابل کاربر و عنوان دکمه‌ها:
+                            اقدامات مجاز در کارتابل کاربر و عناوین فرعی:
                           </label>
                           {(
                             [

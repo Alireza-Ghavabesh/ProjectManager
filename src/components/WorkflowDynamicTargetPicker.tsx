@@ -9,11 +9,15 @@ import {
 import { api } from '../services/api';
 import {
   Briefcase,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Flag,
   GitBranch,
   Route,
   Search,
+  SlidersHorizontal,
   UserCheck,
   Users,
   X,
@@ -42,6 +46,18 @@ interface WorkflowDynamicTargetPickerProps {
   isAdminOverride?: boolean;
 }
 
+interface CandidatePerson {
+  userId: string;
+  name: string;
+  username: string;
+  avatar?: string;
+  role: string;
+  positionId: string;
+  positionTitle: string;
+  structureId?: string | null;
+  structureTitle?: string | null;
+}
+
 export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerProps> = ({
   value,
   onChange,
@@ -57,17 +73,21 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
   const [usersList, setUsersList] = useState<User[]>([]);
   const [userSearch, setUserSearch] = useState('');
   const [loadingData, setLoadingData] = useState(true);
+  const [showAdvancedSettings, setShowAdvancedSettings] = useState(false);
 
   const cfg: WorkflowDynamicRoutingConfig = useMemo(
     () => ({
-      targetScope: 'BOTH_STEPS_AND_POSITIONS',
+      targetScope: 'ALLOWED_POSITIONS',
       allowPickUsers: true,
-      allowMultipleTargets: true,
-      allowCreatorTarget: true,
-      allowEndApproved: true,
+      allowMultipleTargets: false,
+      allowCreatorTarget: false,
+      allowEndApproved: false,
       defaultAfterAction: 'RETURN_TO_SENDER_STEP',
-      allowSenderChooseAfterAction: true,
-      allowCustomTaskTitle: true,
+      allowSenderChooseAfterAction: false,
+      allowCustomTaskTitle: false,
+      promptTitle: '',
+      pickerDisplayMode: 'SIMPLE_PERSONS',
+      customButtonLabel: '',
       ...(dynamicConfig || {}),
     }),
     [dynamicConfig]
@@ -89,7 +109,10 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
     isAdminOverride || (cfg.allowPickUsers !== false && cfg.targetScope !== 'WORKFLOW_STEPS');
   const canPickCreator = isAdminOverride || cfg.allowCreatorTarget !== false;
   const canPickEndApproved = isAdminOverride || cfg.allowEndApproved !== false;
-  const allowMulti = isAdminOverride || cfg.allowMultipleTargets !== false;
+  const allowMulti = isAdminOverride || cfg.allowMultipleTargets === true;
+
+  const makePosKey = (positionId: string, structureId?: string | null) =>
+    `${structureId || ''}::${positionId}`;
 
   useEffect(() => {
     let active = true;
@@ -108,12 +131,15 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
           '';
         setSelectedStructureId(initialStructId);
 
-        // Preload positions for structures referenced by allowedPositionRefs or initial structure
+        // Preload positions for structures referenced by allowedPositionRefs, initial structure, or next step
+        const nextStepCandidate = steps.find((s) => s.stepOrder === currentStepOrder + 1);
         const structIdsToLoad = Array.from(
           new Set(
             [
               initialStructId,
               ...allowedRefs.map((r) => r.structureId || ''),
+              nextStepCandidate?.structureId || '',
+              ...structs.map((s) => s.id),
             ].filter(Boolean)
           )
         );
@@ -162,12 +188,97 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
     }
   }, [canPickPositions, canPickSteps, canPickUsers]);
 
+  // Collect candidate persons from allowed position refs or target structure positions
+  const candidatePersons: CandidatePerson[] = useMemo(() => {
+    const list: CandidatePerson[] = [];
+    const seenKeys = new Set<string>();
+
+    // 1. From allowedPositionRefs configured in step
+    if (allowedRefs.length > 0) {
+      for (const ref of allowedRefs) {
+        const sids = ref.structureId
+          ? [ref.structureId]
+          : Object.keys(structPosCache);
+        for (const sid of sids) {
+          const nodes = structPosCache[sid] || [];
+          const matched = nodes.find((n) => n.positionId === ref.positionId);
+          if (matched && Array.isArray(matched.users) && matched.users.length > 0) {
+            const structTitle = structures.find((s) => s.id === sid)?.title || null;
+            for (const u of matched.users) {
+              const key = `${sid}::${ref.positionId}::${u.id}`;
+              if (!seenKeys.has(key)) {
+                seenKeys.add(key);
+                list.push({
+                  userId: u.id,
+                  name: u.name,
+                  username: u.username,
+                  avatar: u.avatar,
+                  role: u.role,
+                  positionId: ref.positionId,
+                  positionTitle: matched.title,
+                  structureId: sid,
+                  structureTitle: structTitle,
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Fallback: check next step's assigned positions in the workflow
+    if (list.length === 0 && steps.length > 0) {
+      const nextStepCandidate =
+        steps.find((s) => s.stepOrder === currentStepOrder + 1) || steps[0];
+      const nextPosIds =
+        nextStepCandidate?.positionIds && nextStepCandidate.positionIds.length > 0
+          ? nextStepCandidate.positionIds
+          : nextStepCandidate?.positionId
+          ? [nextStepCandidate.positionId]
+          : [];
+      const nextSid = nextStepCandidate?.structureId;
+      if (nextPosIds.length > 0) {
+        for (const pid of nextPosIds) {
+          const sids = nextSid ? [nextSid] : Object.keys(structPosCache);
+          for (const sid of sids) {
+            const nodes = structPosCache[sid] || [];
+            const matched = nodes.find((n) => n.positionId === pid);
+            if (matched && Array.isArray(matched.users) && matched.users.length > 0) {
+              const structTitle = structures.find((s) => s.id === sid)?.title || null;
+              for (const u of matched.users) {
+                const key = `${sid}::${pid}::${u.id}`;
+                if (!seenKeys.has(key)) {
+                  seenKeys.add(key);
+                  list.push({
+                    userId: u.id,
+                    name: u.name,
+                    username: u.username,
+                    avatar: u.avatar,
+                    role: u.role,
+                    positionId: pid,
+                    positionTitle: matched.title,
+                    structureId: sid,
+                    structureTitle: structTitle,
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return list;
+  }, [allowedRefs, structPosCache, structures, steps, currentStepOrder]);
+
   const activeStructPositions = useMemo(() => {
     const raw = selectedStructureId ? structPosCache[selectedStructureId] || [] : [];
     if (!restrictedPositions) return raw;
     return raw.filter((sp) =>
       allowedRefs.some(
-        (ar) => ar.positionId === sp.positionId && (!ar.structureId || ar.structureId === selectedStructureId)
+        (ar) =>
+          ar.positionId === sp.positionId &&
+          (!ar.structureId || ar.structureId === selectedStructureId)
       )
     );
   }, [selectedStructureId, structPosCache, restrictedPositions, allowedRefs]);
@@ -179,9 +290,6 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
     }
     return steps;
   }, [steps, cfg.allowedStepOrders, cfg.targetScope, isAdminOverride]);
-
-  const makePosKey = (positionId: string, structureId?: string | null) =>
-    `${structureId || ''}::${positionId}`;
 
   const getPositionDisplay = (pid: string, sid?: string | null) => {
     const structTitle = sid ? structures.find((s) => s.id === sid)?.title : null;
@@ -204,6 +312,120 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
     };
   };
 
+  // Selection handler for clean candidate person card
+  const isCandidatePersonSelected = (person: CandidatePerson) => {
+    const posKey = makePosKey(person.positionId, person.structureId);
+    const inSelections = value.positionUserSelections?.[posKey]?.includes(person.userId);
+    const inUserIds = value.userIds?.includes(person.userId);
+    return Boolean(inSelections || inUserIds);
+  };
+
+  const handleSelectCandidatePerson = (person: CandidatePerson) => {
+    const posKey = makePosKey(person.positionId, person.structureId);
+    const isCurrentlySelected = isCandidatePersonSelected(person);
+
+    if (allowMulti) {
+      // Multiple targets mode
+      const nextMap = { ...(value.positionUserSelections || {}) };
+      const currentPicked = Array.isArray(nextMap[posKey]) ? nextMap[posKey] : [];
+      let nextPicked: string[];
+      let nextUserIds: string[];
+
+      if (isCurrentlySelected) {
+        nextPicked = currentPicked.filter((id) => id !== person.userId);
+        nextUserIds = (value.userIds || []).filter((id) => id !== person.userId);
+        if (nextPicked.length === 0) {
+          delete nextMap[posKey];
+        } else {
+          nextMap[posKey] = nextPicked;
+        }
+      } else {
+        nextPicked = [...currentPicked, person.userId];
+        nextMap[posKey] = nextPicked;
+        nextUserIds = Array.from(new Set([...(value.userIds || []), person.userId]));
+      }
+
+      const nextRefs = Array.isArray(value.positionRefs)
+        ? value.positionRefs.filter(
+            (r) =>
+              !(
+                r.positionId === person.positionId &&
+                (r.structureId || null) === (person.structureId || null)
+              )
+          )
+        : [];
+      if (nextPicked.length > 0) {
+        nextRefs.push({
+          positionId: person.positionId,
+          structureId: person.structureId || null,
+        });
+      }
+
+      onChange({
+        ...value,
+        targetKind: 'POSITIONS',
+        positionRefs: nextRefs,
+        positionUserSelections: nextMap,
+        userIds: nextUserIds,
+      });
+    } else {
+      // Single person pick (exact match to user requirement: pick one person and submit)
+      onChange({
+        ...value,
+        targetKind: 'POSITIONS',
+        positionRefs: [
+          {
+            positionId: person.positionId,
+            structureId: person.structureId || null,
+          },
+        ],
+        positionUserSelections: {
+          [posKey]: [person.userId],
+        },
+        userIds: [person.userId],
+      });
+    }
+  };
+
+  const handleSelectAllMembersOfPosition = () => {
+    if (candidatePersons.length === 0) return;
+    const first = candidatePersons[0];
+    const posKey = makePosKey(first.positionId, first.structureId);
+    const allIds = candidatePersons.map((p) => p.userId);
+
+    if (allowMulti) {
+      onChange({
+        ...value,
+        targetKind: 'POSITIONS',
+        positionRefs: [
+          {
+            positionId: first.positionId,
+            structureId: first.structureId || null,
+          },
+        ],
+        positionUserSelections: {
+          [posKey]: allIds,
+        },
+        userIds: allIds,
+      });
+    } else {
+      // Entire position without specific member restriction
+      onChange({
+        ...value,
+        targetKind: 'POSITIONS',
+        positionRefs: [
+          {
+            positionId: first.positionId,
+            structureId: first.structureId || null,
+          },
+        ],
+        positionUserSelections: {},
+        userIds: [],
+      });
+    }
+  };
+
+  // Advanced toggles
   const togglePosition = (positionId: string, structureId: string) => {
     const exists = value.positionRefs.some(
       (r) => r.positionId === positionId && (r.structureId || '') === (structureId || '')
@@ -261,7 +483,6 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
     } else if (allowMulti) {
       nextUserMap[posKey] = [...currentPicked, userId];
     } else {
-      // Single-target restriction: keep only this user inside this position
       for (const k of Object.keys(nextUserMap)) {
         delete nextUserMap[k];
       }
@@ -294,21 +515,213 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
     );
   }, [usersList, userSearch]);
 
+  const isSimplePersonsMode =
+    !isAdminOverride &&
+    !showAdvancedSettings &&
+    cfg.pickerDisplayMode !== 'FULL_EXPLORER';
+
   const showsAfterAction =
     value.targetKind === 'POSITIONS' ||
     value.targetKind === 'USERS' ||
     value.targetKind === 'CREATOR';
 
+  // =========================================================================
+  // 1. STREAMLINED PERSON PICKER MODE (MINIMAL, ZERO-CLUTTER FOR END-USER)
+  // =========================================================================
+  if (isSimplePersonsMode) {
+    const promptHeader =
+      cfg.promptTitle?.trim() || 'انتخاب شخص دریافت‌کننده بعدی:';
+
+    return (
+      <div className="p-3.5 sm:p-4 rounded-2xl bg-white border border-indigo-200/90 shadow-2xs space-y-3 text-xs">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="font-black text-xs sm:text-sm text-slate-900 flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center shrink-0">
+              <UserCheck className="w-4 h-4" />
+            </div>
+            <span>{promptHeader}</span>
+          </div>
+          {loadingData && (
+            <span className="text-[10px] text-indigo-600 font-semibold animate-pulse">
+              در حال بارگذاری...
+            </span>
+          )}
+        </div>
+
+        {candidatePersons.length > 0 ? (
+          <div className="space-y-2.5">
+            <p className="text-[11px] text-slate-500 leading-relaxed font-medium">
+              لطفاً از میان متصدیان زیر، شخص مورد نظر را جهت ارسال پرونده به کارتابل ایشان انتخاب کنید:
+            </p>
+
+            {/* Candidate Persons Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {candidatePersons.map((p) => {
+                const selected = isCandidatePersonSelected(p);
+                const userInitial = (p.name || 'ک').trim().charAt(0);
+                return (
+                  <button
+                    type="button"
+                    key={`${p.structureId || 'any'}-${p.positionId}-${p.userId}`}
+                    disabled={disabled}
+                    onClick={() => handleSelectCandidatePerson(p)}
+                    className={`p-3 rounded-2xl border text-right transition cursor-pointer flex items-center justify-between gap-2.5 ${
+                      selected
+                        ? 'bg-emerald-50/90 border-emerald-500 ring-2 ring-emerald-500/25 shadow-xs text-emerald-950'
+                        : 'bg-white border-slate-200 hover:border-emerald-300 hover:bg-slate-50/70 text-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold text-xs shrink-0 transition ${
+                          selected
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                        }`}
+                      >
+                        {userInitial}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-black truncate text-slate-900">
+                          {p.name}
+                        </div>
+                        <div className="text-[10.5px] text-slate-500 truncate mt-0.5">
+                          {p.positionTitle}
+                          {p.structureTitle ? ` (${p.structureTitle})` : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="shrink-0 mr-1">
+                      {selected ? (
+                        <div className="w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow-xs">
+                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                        </div>
+                      ) : (
+                        <div className="w-5 h-5 rounded-full border-2 border-slate-300 bg-white" />
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Send to all members option if multi-person position */}
+            {candidatePersons.length > 1 && (
+              <div className="pt-2 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={handleSelectAllMembersOfPosition}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-slate-700 cursor-pointer font-bold transition"
+                >
+                  <Users className="w-3 h-3 text-indigo-600" />
+                  <span>ارسال هم‌زمان به تمامی اعضای سمت ({candidatePersons.length} نفر)</span>
+                </button>
+                <span className="text-slate-400">
+                  {value.positionRefs.length > 0 && Object.keys(value.positionUserSelections || {}).length === 0
+                    ? 'وضعیت: ارسال به کل سمت'
+                    : ''}
+                </span>
+              </div>
+            )}
+          </div>
+        ) : loadingData ? (
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-center text-slate-500 text-[11px]">
+            در حال بارگذاری اطلاعات افراد...
+          </div>
+        ) : (
+          /* Fallback clean searchable list if no predefined candidate persons found */
+          <div className="space-y-2">
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              لطفاً شخص یا کارشناس مقصد را جهت ارجاع انتخاب کنید:
+            </p>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="جستجوی نام همکار یا سمت..."
+                className="w-full rounded-xl bg-slate-50 border border-slate-300 pr-8 pl-3 py-1.5 text-xs text-slate-900 focus:bg-white focus:border-indigo-500"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto p-0.5">
+              {filteredUsers.slice(0, 10).map((u) => {
+                const isSelected = value.userIds?.includes(u.id);
+                return (
+                  <button
+                    key={u.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => {
+                      if (allowMulti) {
+                        toggleUser(u.id);
+                      } else {
+                        onChange({
+                          ...value,
+                          targetKind: 'USERS',
+                          userIds: [u.id],
+                          positionRefs: [],
+                          positionUserSelections: {},
+                        });
+                      }
+                    }}
+                    className={`p-2.5 rounded-xl border text-right transition cursor-pointer flex items-center justify-between gap-2 ${
+                      isSelected
+                        ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500/30 text-emerald-950'
+                        : 'bg-white border-slate-200 hover:border-emerald-300 text-slate-800'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold truncate">{u.name}</div>
+                      <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                        {u.positionTitle || `@${u.username}`}
+                      </div>
+                    </div>
+                    {isSelected && <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Subtle toggle for advanced options (for power users / admin) */}
+        <div className="pt-1 border-t border-slate-100 flex justify-center">
+          <button
+            type="button"
+            onClick={() => setShowAdvancedSettings(true)}
+            className="text-[10px] text-slate-400 hover:text-indigo-600 cursor-pointer transition font-medium flex items-center gap-1 py-0.5"
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+            <span>تنظیمات پیشرفته ارجاع (نمایش کامل ساختار و شروط)</span>
+            <ChevronDown className="w-3 h-3" />
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // 2. FULL ADVANCED EXPLORER MODE (ONLY FOR ADMIN OVERRIDE / EXPLICIT EXPANSION)
+  // =========================================================================
   return (
     <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-3 text-xs">
       <div className="flex items-center justify-between gap-2">
         <div className="font-black text-indigo-950 flex items-center gap-1.5">
           <Route className="w-4 h-4 text-indigo-600 shrink-0" />
-          <span>{cfg.promptTitle?.trim() || 'انتخاب مقصد ارسال بعدی در کارتابل'}</span>
+          <span>{cfg.promptTitle?.trim() || 'کاوشگر کامل مقصد ارجاع (پیشرفته)'}</span>
         </div>
-        {loadingData && (
-          <span className="text-[10px] text-indigo-600 font-semibold">در حال بارگذاری...</span>
-        )}
+        <button
+          type="button"
+          onClick={() => setShowAdvancedSettings(false)}
+          className="text-[10px] text-indigo-700 hover:text-indigo-900 font-bold flex items-center gap-1 bg-white px-2 py-0.5 rounded-lg border border-indigo-200 cursor-pointer"
+        >
+          <span>حالت ساده</span>
+          <ChevronUp className="w-3 h-3" />
+        </button>
       </div>
 
       {/* Mode Tabs */}
@@ -394,7 +807,7 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
         )}
       </div>
 
-      {/* Mode 1: Organizational Positions by Structure (with direct per-member selection) */}
+      {/* Mode 1: Organizational Positions by Structure */}
       {value.targetKind === 'POSITIONS' && (
         <div className="p-3 rounded-xl bg-white border border-indigo-200/80 space-y-2.5">
           {value.positionRefs.length > 0 && (
@@ -406,7 +819,12 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
                 const pickedNames =
                   pickedUids.length > 0
                     ? pickedUids
-                        .map((uid) => info.users.find((u) => u.id === uid)?.name || usersList.find((u) => u.id === uid)?.name || uid)
+                        .map(
+                          (uid) =>
+                            info.users.find((u) => u.id === uid)?.name ||
+                            usersList.find((u) => u.id === uid)?.name ||
+                            uid
+                        )
                         .join('، ')
                     : null;
                 return (
@@ -418,7 +836,9 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
                         : 'bg-indigo-50 border-indigo-200 text-indigo-950'
                     }`}
                   >
-                    <CheckCircle2 className={`w-3 h-3 ${pickedNames ? 'text-emerald-600' : 'text-indigo-600'}`} />
+                    <CheckCircle2
+                      className={`w-3 h-3 ${pickedNames ? 'text-emerald-600' : 'text-indigo-600'}`}
+                    />
                     <span>{info.title}</span>
                     {info.structTitle && (
                       <span className="text-[10px] font-normal opacity-80">
@@ -517,7 +937,9 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
           </div>
 
           {/* Direct member-in-position picker for any selected position */}
-          {value.positionRefs.some((ref) => getPositionDisplay(ref.positionId, ref.structureId).users.length > 0) && (
+          {value.positionRefs.some(
+            (ref) => getPositionDisplay(ref.positionId, ref.structureId).users.length > 0
+          ) && (
             <div className="p-2.5 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-black text-emerald-950 flex items-center gap-1.5">
@@ -568,7 +990,9 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
                               key={u.id}
                               type="button"
                               disabled={disabled}
-                              onClick={() => togglePositionMember(ref.positionId, ref.structureId, u.id)}
+                              onClick={() =>
+                                togglePositionMember(ref.positionId, ref.structureId, u.id)
+                              }
                               className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 cursor-pointer transition ${
                                 isUserPicked
                                   ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
@@ -633,7 +1057,9 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
               const isSelected = value.userIds.includes(u.id);
               const posSummary =
                 u.structurePositions && u.structurePositions.length > 0
-                  ? u.structurePositions.map((sp) => `${sp.positionTitle} (${sp.structureTitle})`).join(' · ')
+                  ? u.structurePositions
+                      .map((sp) => `${sp.positionTitle} (${sp.structureTitle})`)
+                      .join(' · ')
                   : u.positionTitle || `@${u.username}`;
               return (
                 <button

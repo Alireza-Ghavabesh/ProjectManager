@@ -361,11 +361,11 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
         (isMyTurnInWorkflow && currentStep?.config?.allowAttachmentUploadInStep !== false))
   );
   const singleStepActionLabel =
-    !isCreatorRevisionTurn &&
-    currentStep?.config?.allowedActions?.length === 1 &&
-    currentStep.config.allowedActions[0] === 'APPROVE' &&
-    currentStep.config.actionLabels?.APPROVE?.trim()
-      ? currentStep.config.actionLabels.APPROVE.trim()
+    !isCreatorRevisionTurn
+      ? currentStep?.config?.actionLabels?.APPROVE?.trim() ||
+        currentStep?.config?.customSubmitButtonLabel?.trim() ||
+        currentStep?.config?.dynamicRouting?.customButtonLabel?.trim() ||
+        null
       : null;
   const hasCurrentUserApproved = Boolean(project.currentStepApprovalProgress?.hasCurrentUserApproved);
   const hasCurrentUserRequestedRevision = Boolean(

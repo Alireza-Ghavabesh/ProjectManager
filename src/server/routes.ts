@@ -2143,7 +2143,7 @@ function resolveActiveStepContext(
     const positionRefs = isCreatorMode ? [] : normalizeStepPositionRefs([], null, rt.positionRefs);
     const positionIds = Array.from(new Set(positionRefs.map((r) => r.positionId)));
     const userIds: string[] = isCreatorMode ? [] : (Array.isArray(rt.userIds) ? rt.userIds : []);
-    const assignees = isCreatorMode
+    const rawAssignees = isCreatorMode
       ? creatorUserObj
         ? [
             {
@@ -2169,6 +2169,10 @@ function resolveActiveStepContext(
           creatorUserObj,
           positionRefs
         );
+    const assignees =
+      !isCreatorMode && userIds.length > 0
+        ? rawAssignees.filter((a) => userIds.includes(a.id))
+        : rawAssignees;
     const distinctStructs = Array.from(
       new Set(positionRefs.map((r) => r.structureId).filter((sid): sid is string => Boolean(sid)))
     );
@@ -4305,7 +4309,8 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
       }
     } else if (
       currentConfig.approveTarget === 'DYNAMIC_PICKER' ||
-      (currentConfig.allowDynamicTargetOverride && dynamicTarget)
+      (currentConfig.allowDynamicTargetOverride && dynamicTarget) ||
+      Boolean(dynamicTarget)
     ) {
       if (!dynamicTarget) {
         return res.status(400).json({

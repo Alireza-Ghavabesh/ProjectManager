@@ -1189,11 +1189,12 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
           const orig = getPortOrigin(idx, 'approve');
           const tInfo = resolveTargetSideAndId(orig, approveTarget);
           const isBack = approveTarget.kind === 'step' && approveTarget.idx <= idx;
-          const customLbl = cfg.actionLabels?.APPROVE?.trim();
+          const customLbl =
+            cfg.actionLabels?.APPROVE?.trim() ||
+            cfg.customSubmitButtonLabel?.trim() ||
+            cfg.dynamicRouting?.customButtonLabel?.trim();
           const isDynamic = cfg.approveTarget === 'DYNAMIC_PICKER';
-          const baseLbl = isDynamic
-            ? 'انتخاب پویای سمت'
-            : customLbl || (approveTarget.kind === 'end_approved' ? 'تایید نهایی' : 'تایید');
+          const baseLbl = customLbl || (isDynamic ? 'انتخاب پویای سمت' : approveTarget.kind === 'end_approved' ? 'تایید نهایی' : 'تایید');
           const waitSuffix = cfg.approveBehavior === 'RECORD_AND_WAIT' ? ' · ثبت و صبر' : '';
           rawSpecs.push({
             id: `edge-${idx}-approve`,
@@ -2992,7 +2993,10 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                         <div className="flex flex-wrap items-center gap-1 text-[9px] font-bold">
                           {allowed.includes('APPROVE') && (
                             <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 truncate max-w-[110px]">
-                              {st.config.actionLabels?.APPROVE?.trim() || 'تایید'}
+                              {st.config.actionLabels?.APPROVE?.trim() ||
+                                st.config.customSubmitButtonLabel?.trim() ||
+                                st.config.dynamicRouting?.customButtonLabel?.trim() ||
+                                'تایید'}
                             </span>
                           )}
                           {allowed.includes('REVISION') && (

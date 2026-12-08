@@ -395,6 +395,8 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
 
   const approveBtnLabel =
     currentStep?.config?.actionLabels?.APPROVE?.trim() ||
+    currentStep?.config?.customSubmitButtonLabel?.trim() ||
+    currentStep?.config?.dynamicRouting?.customButtonLabel?.trim() ||
     (currentApprovalMode === 'MAJORITY'
       ? 'رای موافق (نصاب اکثریت)'
       : showQuorumBar
@@ -1384,7 +1386,15 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
                   ? 'در حال ثبت...'
                   : hasCurrentUserVotedInStep && canEditWorkflowVote && !leavesCartable
                   ? 'ویرایش و ثبت مجدد رای'
-                  : 'ثبت ارجاع در گردش کار'}
+                  : isCreatorRevisionTurn
+                  ? action === 'REJECTED'
+                    ? 'انصراف و بستن طرح'
+                    : 'ارسال مجدد به گام ۱'
+                  : action === 'FORWARD'
+                  ? approveBtnLabel
+                  : action === 'NEEDS_REVISION'
+                  ? currentStep?.config?.actionLabels?.REVISION?.trim() || 'ثبت درخواست اصلاح'
+                  : currentStep?.config?.actionLabels?.REJECT?.trim() || 'ثبت رای رد'}
               </span>
             </button>
           </div>

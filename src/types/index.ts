@@ -325,6 +325,8 @@ export interface WorkflowDynamicRoutingConfig {
   allowSenderChooseAfterAction?: boolean;
   allowCustomTaskTitle?: boolean;
   promptTitle?: string;
+  pickerDisplayMode?: 'SIMPLE_PERSONS' | 'FULL_EXPLORER';
+  customButtonLabel?: string;
 }
 
 export interface RuntimeRoutingOverride {
@@ -353,7 +355,9 @@ export interface WorkflowStepConfig {
     APPROVE?: string;
     REVISION?: string;
     REJECT?: string;
+    SUBMIT?: string;
   };
+  customSubmitButtonLabel?: string;
   removeFromCartableAfterVote?: boolean;
   showVotesInStatusHistory?: boolean;
   returnCreatorTaskTitle?: string;
