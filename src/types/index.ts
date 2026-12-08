@@ -520,6 +520,7 @@ export interface WorkflowDiagramLayout {
   endRejectedPos?: { x: number; y: number };
   startTrigger?: WorkflowStartTrigger;
   connectorStyle?: 'ORTHOGONAL' | 'BEZIER';
+  layoutDirection?: 'HORIZONTAL' | 'VERTICAL' | 'GRID';
   snapToGrid?: boolean;
   creatorLabel?: string;
   endApprovedLabel?: string;

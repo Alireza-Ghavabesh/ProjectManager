@@ -1,6 +1,15 @@
 import React, { useRef, useState, useMemo, useEffect, useCallback } from 'react';
 import { WorkflowActionKey, WorkflowDiagramLayout, WorkflowStepConfig } from '../types';
 import {
+  findClearLabelPosition,
+  LabelBox,
+  routeCleanOrthogonalEdge,
+  RouterRect,
+  RouterSide,
+  HTrack,
+  VTrack,
+} from '../utils/bpmnEdgeRouter';
+import {
   Play,
   Flag,
   XCircle,
@@ -30,6 +39,7 @@ import {
   Move,
   Paperclip,
   ShieldCheck,
+  Unlink,
 } from 'lucide-react';
 import type { WorkflowNotificationRule } from '../types';
 
@@ -80,11 +90,18 @@ interface BpmnWorkflowCanvasProps {
   onConnectBranch: (
     fromIdx: number,
     branch: BpmnBranchKind,
-    target: BpmnConnectTarget
+    target: BpmnConnectTarget,
+    condRuleIdx?: number
   ) => void;
+  onDisconnectBranch?: (
+    fromIdx: number,
+    branch: BpmnBranchKind,
+    condRuleIdx?: number
+  ) => void;
+  onReorderStartStep?: (targetStepIdx: number) => void;
   onDeleteStep: (idx: number) => void;
   onAddBlankStepAt: (pos?: { x: number; y: number }, mode?: 'POSITIONS' | 'CREATOR') => void;
-  onAutoLayout: () => void;
+  onAutoLayout: (direction?: 'HORIZONTAL' | 'VERTICAL' | 'GRID') => void;
   getPositionTitle: (posId: string, structureId?: string | null) => string;
   getStructureTitle?: (structureId?: string | null) => string;
   getStepAssigneeCount: (step: BpmnEditableStep) => number;
@@ -276,6 +293,8 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
   onUpdateStepPos,
   onUpdateStepConfig,
   onConnectBranch,
+  onDisconnectBranch,
+  onReorderStartStep,
   onDeleteStep,
   onAddBlankStepAt,
   onAutoLayout,
@@ -302,9 +321,14 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
 
   const [connecting, setConnecting] = useState<{
     fromIdx: number;
-    branch: BpmnBranchKind;
+    branch: BpmnBranchKind | 'start';
+    condRuleIdx?: number;
+    rewireEdgeId?: string;
     mouseX: number;
     mouseY: number;
+    startClientX: number;
+    startClientY: number;
+    hasMoved: boolean;
   } | null>(null);
   const [hoverTargetKey, setHoverTargetKey] = useState<string | null>(null);
   const [hoverDropStepIdx, setHoverDropStepIdx] = useState<number | null>(null);
@@ -333,6 +357,7 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
   const activeSelection: BpmnSelection = selection || { kind: 'step', idx: selectedStepIdx };
   const snapEnabled = diagram.snapToGrid !== false;
   const connectorStyle = diagram.connectorStyle || 'ORTHOGONAL';
+  const layoutDirection = diagram.layoutDirection || 'HORIZONTAL';
   const edgeWaypointsMap = diagram.edgeWaypoints || {};
   const hasAnyCustomWaypoints = Object.values(edgeWaypointsMap).some(
     (arr) => Array.isArray(arr) && arr.length > 0
@@ -647,7 +672,12 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
 
     if (connecting) {
       const pt = toCanvasCoords(e.clientX, e.clientY);
-      setConnecting((prev) => (prev ? { ...prev, mouseX: pt.x, mouseY: pt.y } : null));
+      const movedEnough =
+        connecting.hasMoved ||
+        Math.hypot(e.clientX - connecting.startClientX, e.clientY - connecting.startClientY) >= 6;
+      setConnecting((prev) =>
+        prev ? { ...prev, mouseX: pt.x, mouseY: pt.y, hasMoved: movedEnough } : null
+      );
     }
   };
 
@@ -655,6 +685,18 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
     if (draggingWaypoint) setDraggingWaypoint(null);
     if (draggingNode) setDraggingNode(null);
     if (isPanning) setIsPanning(null);
+    if (connecting && connecting.hasMoved) {
+      // Dropped onto empty canvas (not a valid target)
+      if (
+        connecting.rewireEdgeId &&
+        connecting.branch !== 'start' &&
+        onDisconnectBranch
+      ) {
+        onDisconnectBranch(connecting.fromIdx, connecting.branch, connecting.condRuleIdx);
+      }
+      setConnecting(null);
+      setHoverTargetKey(null);
+    }
   };
 
   const startDragNode = (
@@ -780,233 +822,122 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
   }, [steps]);
 
   const getPortOrigin = useCallback(
-    (idx: number, branch: BpmnBranchKind) => {
+    (idx: number, branch: BpmnBranchKind, spreadOffset = 0): { x: number; y: number; side: RouterSide } => {
       if (stepHasGateway(idx)) {
         const gp = getGatewayPos(idx);
         const cx = gp.x + GW_SIZE / 2;
         const cy = gp.y + GW_SIZE / 2;
-        if (branch === 'approve') return { x: gp.x + GW_SIZE, y: cy };
-        if (branch === 'revision') return { x: cx, y: gp.y + GW_SIZE };
-        return { x: cx, y: gp.y };
+        if (branch === 'approve') {
+          return { x: gp.x + GW_SIZE, y: cy + spreadOffset, side: 'right' };
+        }
+        if (branch === 'revision') {
+          return { x: cx + spreadOffset, y: gp.y + GW_SIZE, side: 'bottom' };
+        }
+        return { x: cx + spreadOffset, y: gp.y, side: 'top' };
       }
       const p = getStepPos(idx);
-      const offset = branch === 'approve' ? 42 : branch === 'revision' ? NODE_H / 2 : NODE_H - 36;
-      return { x: p.x + NODE_W, y: p.y + offset };
+      if (branch === 'revision') {
+        return { x: p.x + Math.round(NODE_W / 2) + spreadOffset, y: p.y + NODE_H, side: 'bottom' };
+      }
+      if (branch === 'reject') {
+        return { x: p.x + Math.round(NODE_W / 2) + spreadOffset, y: p.y, side: 'top' };
+      }
+      return { x: p.x + NODE_W, y: p.y + Math.round(NODE_H / 2) + spreadOffset, side: 'right' };
     },
     [stepHasGateway, getGatewayPos, getStepPos]
   );
 
-  const getTargetAnchor = useCallback(
-    (fromPt: { x: number; y: number }, target: ResolvedTarget) => {
+  const getStartOrigin = useCallback((): { x: number; y: number; side: RouterSide } => {
+    if (steps.length > 0) {
+      const s0 = getStepPos(0);
+      if (startPos.y + CIRCLE_SIZE + 20 <= s0.y) {
+        return { x: startPos.x + CIRCLE_SIZE / 2, y: startPos.y + CIRCLE_SIZE, side: 'bottom' };
+      }
+    }
+    return { x: startPos.x + CIRCLE_SIZE, y: startPos.y + CIRCLE_SIZE / 2, side: 'right' };
+  }, [steps.length, getStepPos, startPos]);
+
+  const resolveTargetSideAndId = useCallback(
+    (fromPt: { x: number; y: number }, target: ResolvedTarget): { targetNodeId: string; side: RouterSide } => {
       if (target.kind === 'end_approved') {
-        return { x: endApprovedPos.x, y: endApprovedPos.y + CIRCLE_SIZE / 2 };
+        const dy = endApprovedPos.y - fromPt.y;
+        const dx = endApprovedPos.x - fromPt.x;
+        if (dy > 140 && Math.abs(dx) < 220) {
+          return { targetNodeId: 'end_approved', side: 'top' };
+        }
+        return { targetNodeId: 'end_approved', side: dx >= -20 ? 'left' : 'right' };
       }
       if (target.kind === 'end_rejected') {
-        return { x: endRejectedPos.x, y: endRejectedPos.y + CIRCLE_SIZE / 2 };
+        const dy = endRejectedPos.y - fromPt.y;
+        const dx = endRejectedPos.x - fromPt.x;
+        if (dy > 140 && Math.abs(dx) < 220) {
+          return { targetNodeId: 'end_rejected', side: 'top' };
+        }
+        return { targetNodeId: 'end_rejected', side: dx >= -20 ? 'left' : 'right' };
       }
       if (target.kind === 'creator') {
         return {
-          x: creatorPos.x + CREATOR_W / 2,
-          y: fromPt.y < creatorPos.y ? creatorPos.y : creatorPos.y + CREATOR_H,
+          targetNodeId: 'creator',
+          side: fromPt.y < creatorPos.y + CREATOR_H / 2 ? 'top' : 'bottom',
         };
       }
       const tp = getStepPos(target.idx);
-      const centerTx = tp.x + NODE_W / 2;
-      const centerTy = tp.y + NODE_H / 2;
-      if (fromPt.x <= tp.x + 12) return { x: tp.x, y: centerTy };
-      if (fromPt.x >= tp.x + NODE_W - 12) return { x: tp.x + NODE_W, y: centerTy };
-      if (fromPt.y < tp.y) return { x: centerTx, y: tp.y };
-      return { x: centerTx, y: tp.y + NODE_H };
+      const tcx = tp.x + NODE_W / 2;
+      const tcy = tp.y + NODE_H / 2;
+      if (fromPt.x <= tp.x - 18) {
+        return { targetNodeId: `step-${target.idx}`, side: 'left' };
+      }
+      if (fromPt.y <= tp.y - 36 && Math.abs(fromPt.x - tcx) < NODE_W + 90) {
+        return { targetNodeId: `step-${target.idx}`, side: 'top' };
+      }
+      if (fromPt.y >= tp.y + NODE_H + 36 && Math.abs(fromPt.x - tcx) < NODE_W + 90) {
+        return { targetNodeId: `step-${target.idx}`, side: 'bottom' };
+      }
+      if (fromPt.x >= tp.x + NODE_W + 18) {
+        return { targetNodeId: `step-${target.idx}`, side: tcy > fromPt.y + 80 ? 'top' : 'right' };
+      }
+      return { targetNodeId: `step-${target.idx}`, side: 'left' };
     },
     [endApprovedPos, endRejectedPos, creatorPos, getStepPos]
   );
 
-  const buildEdgePath = useCallback(
-    (
-      from: { x: number; y: number },
-      to: { x: number; y: number },
-      branch: BpmnBranchKind | 'start' | 'task_to_gateway' | 'creator_return',
-      isBackwardLoop: boolean,
-      customWaypoints?: Array<{ x: number; y: number }>,
-      stepIdx = 0
-    ) => {
-      if (Array.isArray(customWaypoints) && customWaypoints.length > 0) {
-        const pts = [from, ...customWaypoints, to];
-        const path =
-          connectorStyle === 'ORTHOGONAL'
-            ? buildRoundedOrthogonalPath(pts, 12)
-            : buildSmoothCurveThroughPoints(pts);
-        const midSegIdx = Math.floor((pts.length - 1) / 2);
-        const a = pts[midSegIdx];
-        const b = pts[midSegIdx + 1] || pts[pts.length - 1];
+  const getTargetAnchorWithOffset = useCallback(
+    (target: ResolvedTarget, side: RouterSide, offsetAlongFace = 0): { x: number; y: number } => {
+      if (target.kind === 'end_approved') {
+        if (side === 'top') return { x: endApprovedPos.x + CIRCLE_SIZE / 2 + offsetAlongFace, y: endApprovedPos.y };
+        if (side === 'right') return { x: endApprovedPos.x + CIRCLE_SIZE, y: endApprovedPos.y + CIRCLE_SIZE / 2 + offsetAlongFace };
+        return { x: endApprovedPos.x, y: endApprovedPos.y + CIRCLE_SIZE / 2 + offsetAlongFace };
+      }
+      if (target.kind === 'end_rejected') {
+        if (side === 'top') return { x: endRejectedPos.x + CIRCLE_SIZE / 2 + offsetAlongFace, y: endRejectedPos.y };
+        if (side === 'right') return { x: endRejectedPos.x + CIRCLE_SIZE, y: endRejectedPos.y + CIRCLE_SIZE / 2 + offsetAlongFace };
+        return { x: endRejectedPos.x, y: endRejectedPos.y + CIRCLE_SIZE / 2 + offsetAlongFace };
+      }
+      if (target.kind === 'creator') {
         return {
-          path,
-          midX: Math.round((a.x + b.x) / 2),
-          midY: Math.round((a.y + b.y) / 2),
-          points: pts,
+          x: creatorPos.x + CREATOR_W / 2 + offsetAlongFace,
+          y: side === 'top' ? creatorPos.y : creatorPos.y + CREATOR_H,
         };
       }
-
-      if (branch === 'task_to_gateway') {
-        const midX = Math.round((from.x + to.x) / 2);
-        const path =
-          connectorStyle === 'ORTHOGONAL'
-            ? buildRoundedOrthogonalPath([
-                from,
-                { x: midX, y: from.y },
-                { x: midX, y: to.y },
-                to,
-              ])
-            : `M ${from.x} ${from.y} L ${to.x} ${to.y}`;
-        return {
-          path,
-          midX: (from.x + to.x) / 2,
-          midY: (from.y + to.y) / 2,
-          points: [from, to],
-        };
-      }
-
-      if (connectorStyle === 'ORTHOGONAL') {
-        if (branch === 'start') {
-          const midX = Math.round((from.x + to.x) / 2);
-          return {
-            path: buildRoundedOrthogonalPath([
-              from,
-              { x: midX, y: from.y },
-              { x: midX, y: to.y },
-              to,
-            ]),
-            midX,
-            midY: Math.round((from.y + to.y) / 2),
-            points: [from, to],
-          };
-        }
-
-        if (branch === 'creator_return') {
-          const laneX = Math.min(from.x, to.x) - 36;
-          const pts = [
-            from,
-            { x: from.x, y: from.y - 24 },
-            { x: laneX, y: from.y - 24 },
-            { x: laneX, y: to.y },
-            to,
-          ];
-          return {
-            path: buildRoundedOrthogonalPath(pts),
-            midX: Math.round((from.x + laneX) / 2),
-            midY: from.y - 24,
-            points: [from, to],
-          };
-        }
-
-        if (isBackwardLoop) {
-          const laneSlot = stepIdx % 4;
-          const offset = branch === 'revision' ? 62 + laneSlot * 28 : 112 + laneSlot * 28;
-          const laneY = Math.max(from.y, to.y) + offset;
-          const pts = [
-            from,
-            { x: from.x, y: laneY },
-            { x: to.x, y: laneY },
-            to,
-          ];
-          return {
-            path: buildRoundedOrthogonalPath(pts),
-            midX: Math.round((from.x + to.x) / 2),
-            midY: laneY,
-            points: [from, to],
-          };
-        }
-
-        // Standard forward or branch orthogonal Visio elbow
-        if (branch === 'revision') {
-          const dropY = from.y + 34 + (stepIdx % 3) * 14;
-          if (to.y >= from.y + 20) {
-            const pts = [from, { x: from.x, y: dropY }, { x: to.x, y: dropY }, to];
-            return {
-              path: buildRoundedOrthogonalPath(pts),
-              midX: Math.round((from.x + to.x) / 2),
-              midY: dropY,
-              points: [from, to],
-            };
-          }
-        }
-        if (branch === 'reject') {
-          const riseY = from.y - 38 - (stepIdx % 3) * 18;
-          const midX = Math.round((from.x + to.x) / 2);
-          const pts = [
-            from,
-            { x: from.x, y: riseY },
-            { x: midX, y: riseY },
-            { x: midX, y: to.y },
-            to,
-          ];
-          return {
-            path: buildRoundedOrthogonalPath(pts),
-            midX: Math.round((from.x + midX) / 2),
-            midY: riseY,
-            points: [from, to],
-          };
-        }
-
-        const midX =
-          to.x >= from.x + 24
-            ? Math.round((from.x + to.x) / 2)
-            : from.x + 38;
-        const pts = [from, { x: midX, y: from.y }, { x: midX, y: to.y }, to];
-        return {
-          path: buildRoundedOrthogonalPath(pts),
-          midX,
-          midY: Math.round((from.y + to.y) / 2),
-          points: [from, to],
-        };
-      }
-
-      // Smooth Bezier mode
-      if (branch === 'start') {
-        const dx = Math.max(50, Math.abs(to.x - from.x) * 0.45);
-        return {
-          path: `M ${from.x} ${from.y} C ${from.x + dx} ${from.y}, ${to.x - dx} ${to.y}, ${to.x} ${to.y}`,
-          midX: (from.x + to.x) / 2,
-          midY: (from.y + to.y) / 2,
-          points: [from, to],
-        };
-      }
-
-      if (branch === 'creator_return') {
-        const path = `M ${from.x} ${from.y} C ${from.x} ${from.y - 45}, ${to.x - 55} ${to.y}, ${to.x} ${to.y}`;
-        return { path, midX: (from.x + to.x) / 2 - 16, midY: (from.y + to.y) / 2, points: [from, to] };
-      }
-
-      if (isBackwardLoop) {
-        const laneSlot = stepIdx % 4;
-        const arcDepth = branch === 'revision' ? 72 + laneSlot * 30 : 116 + laneSlot * 30;
-        const peakY = Math.max(from.y, to.y) + arcDepth;
-        const path = `M ${from.x} ${from.y} C ${from.x} ${peakY}, ${to.x} ${peakY}, ${to.x} ${to.y}`;
-        return {
-          path,
-          midX: (from.x + to.x) / 2,
-          midY: 0.125 * from.y + 0.75 * peakY + 0.125 * to.y,
-          points: [from, to],
-        };
-      }
-
-      const dropY = branch === 'approve' ? 0 : branch === 'revision' ? 42 : -42;
-      const c1x = from.x + (branch === 'approve' ? 60 : 20);
-      const c1y = from.y + dropY;
-      const c2x = to.x - (to.x > from.x ? 55 : -55);
-      const c2y = to.y;
-      return {
-        path: `M ${from.x} ${from.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${to.x} ${to.y}`,
-        midX: 0.125 * from.x + 0.375 * c1x + 0.375 * c2x + 0.125 * to.x,
-        midY: 0.125 * from.y + 0.375 * c1y + 0.375 * c2y + 0.125 * to.y,
-        points: [from, to],
-      };
+      const tp = getStepPos(target.idx);
+      if (side === 'left') return { x: tp.x, y: tp.y + Math.round(NODE_H / 2) + offsetAlongFace };
+      if (side === 'right') return { x: tp.x + NODE_W, y: tp.y + Math.round(NODE_H / 2) + offsetAlongFace };
+      if (side === 'top') return { x: tp.x + Math.round(NODE_W / 2) + offsetAlongFace, y: tp.y };
+      return { x: tp.x + Math.round(NODE_W / 2) + offsetAlongFace, y: tp.y + NODE_H };
     },
-    [connectorStyle]
+    [endApprovedPos, endRejectedPos, creatorPos, getStepPos]
   );
 
   const completeConnection = (target: BpmnConnectTarget) => {
     if (!connecting) return;
+    if (connecting.branch === 'start') {
+      if (target.kind === 'step' && onReorderStartStep) {
+        onReorderStartStep(target.stepOrder - 1);
+      }
+      setConnecting(null);
+      setHoverTargetKey(null);
+      return;
+    }
     if (
       connecting.branch === 'approve' &&
       (target.kind === 'end_rejected' || target.kind === 'creator')
@@ -1015,14 +946,40 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
       setHoverTargetKey(null);
       return;
     }
-    if ((connecting.branch === 'revision' || connecting.branch === 'reject') && target.kind === 'end_approved') {
+    if (
+      (connecting.branch === 'revision' || connecting.branch === 'reject') &&
+      target.kind === 'end_approved'
+    ) {
       setConnecting(null);
       setHoverTargetKey(null);
       return;
     }
-    onConnectBranch(connecting.fromIdx, connecting.branch, target);
+    onConnectBranch(connecting.fromIdx, connecting.branch, target, connecting.condRuleIdx);
     setConnecting(null);
     setHoverTargetKey(null);
+  };
+
+  const startPortConnect = (
+    e: React.PointerEvent,
+    fromIdx: number,
+    branch: BpmnBranchKind | 'start',
+    orig: { x: number; y: number },
+    opts?: { condRuleIdx?: number; rewireEdgeId?: string }
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const pt = toCanvasCoords(e.clientX, e.clientY);
+    setConnecting({
+      fromIdx,
+      branch,
+      condRuleIdx: opts?.condRuleIdx,
+      rewireEdgeId: opts?.rewireEdgeId,
+      mouseX: opts?.rewireEdgeId ? pt.x : orig.x + (branch === 'approve' ? 24 : 0),
+      mouseY: opts?.rewireEdgeId ? pt.y : orig.y + (branch === 'revision' ? 24 : branch === 'reject' ? -24 : 0),
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      hasMoved: false,
+    });
   };
 
   const hasAnyCreatorReturnRoute = useMemo(() => {
@@ -1033,7 +990,7 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
   }, [steps]);
 
   const edges = useMemo(() => {
-    const list: Array<{
+    interface RawEdgeSpec {
       id: string;
       fromIdx: number;
       selectTarget: BpmnSelection;
@@ -1044,22 +1001,29 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
       badgeBorder: string;
       badgeText: string;
       markerId: string;
-      path: string;
-      midX: number;
-      midY: number;
       from: { x: number; y: number };
-      to: { x: number; y: number };
-      waypoints: Array<{ x: number; y: number }>;
-      points: Array<{ x: number; y: number }>;
+      fromSide: RouterSide;
+      sourceNodeId: string;
+      target: ResolvedTarget | { kind: 'gateway'; idx: number };
+      targetNodeId: string;
+      toSide: RouterSide;
+      toPtOverride?: { x: number; y: number };
       isDashed?: boolean;
-    }> = [];
+      isBackward?: boolean;
+      preferOuterSide?: 'top' | 'bottom' | null;
+      rewirable?: {
+        fromIdx: number;
+        branch: BpmnBranchKind | 'start';
+        condRuleIdx?: number;
+      };
+    }
+
+    const rawSpecs: RawEdgeSpec[] = [];
 
     if (steps.length > 0) {
-      const sFrom = { x: startPos.x + CIRCLE_SIZE, y: startPos.y + CIRCLE_SIZE / 2 };
-      const sTo = getTargetAnchor(sFrom, { kind: 'step', idx: 0 });
-      const sWps = edgeWaypointsMap['edge-start'] || [];
-      const { path, midX, midY, points } = buildEdgePath(sFrom, sTo, 'start', false, sWps, 0);
-      list.push({
+      const sFrom = getStartOrigin();
+      const sSideInfo = resolveTargetSideAndId(sFrom, { kind: 'step', idx: 0 });
+      rawSpecs.push({
         id: 'edge-start',
         fromIdx: 0,
         selectTarget: { kind: 'start' },
@@ -1070,29 +1034,18 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
         badgeBorder: '#c7d2fe',
         badgeText: '#3730a3',
         markerId: 'arrow-start',
-        path,
-        midX,
-        midY,
-        from: sFrom,
-        to: sTo,
-        waypoints: sWps,
-        points,
+        from: { x: sFrom.x, y: sFrom.y },
+        fromSide: sFrom.side,
+        sourceNodeId: 'start',
+        target: { kind: 'step', idx: 0 },
+        targetNodeId: sSideInfo.targetNodeId,
+        toSide: sSideInfo.side,
+        rewirable: { fromIdx: 0, branch: 'start' },
       });
 
       if (hasAnyCreatorReturnRoute) {
         const cFrom = { x: creatorPos.x + CREATOR_W / 2, y: creatorPos.y };
-        const step0 = getStepPos(0);
-        const cTo = { x: step0.x, y: step0.y + NODE_H * 0.72 };
-        const cWps = edgeWaypointsMap['edge-creator-return'] || [];
-        const { path: cPath, midX: cMidX, midY: cMidY, points: cPts } = buildEdgePath(
-          cFrom,
-          cTo,
-          'creator_return',
-          false,
-          cWps,
-          0
-        );
-        list.push({
+        rawSpecs.push({
           id: 'edge-creator-return',
           fromIdx: 0,
           selectTarget: { kind: 'creator_return' },
@@ -1103,13 +1056,12 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
           badgeBorder: '#99f6e4',
           badgeText: '#115e59',
           markerId: 'arrow-creator',
-          path: cPath,
-          midX: cMidX,
-          midY: cMidY,
           from: cFrom,
-          to: cTo,
-          waypoints: cWps,
-          points: cPts,
+          fromSide: 'top',
+          sourceNodeId: 'creator',
+          target: { kind: 'step', idx: 0 },
+          targetNodeId: 'step-0',
+          toSide: 'left',
           isDashed: true,
         });
       }
@@ -1125,11 +1077,8 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
       if (hasGw) {
         const tFrom = { x: sPos.x + NODE_W, y: sPos.y + Math.round(NODE_H / 2) };
         const gTo = { x: gPos.x, y: gPos.y + Math.round(GW_SIZE / 2) };
-        const gwEdgeId = `edge-${idx}-gw`;
-        const gwWps = edgeWaypointsMap[gwEdgeId] || [];
-        const { path, midX, midY, points } = buildEdgePath(tFrom, gTo, 'task_to_gateway', false, gwWps, idx);
-        list.push({
-          id: gwEdgeId,
+        rawSpecs.push({
+          id: `edge-${idx}-gw`,
           fromIdx: idx,
           selectTarget: { kind: 'gateway', idx },
           branch: 'task_to_gateway',
@@ -1139,13 +1088,13 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
           badgeBorder: '#cbd5e1',
           badgeText: '#334155',
           markerId: 'arrow-neutral',
-          path,
-          midX,
-          midY,
           from: tFrom,
-          to: gTo,
-          waypoints: gwWps,
-          points,
+          fromSide: 'right',
+          sourceNodeId: `step-${idx}`,
+          target: { kind: 'gateway', idx },
+          targetNodeId: `gw-${idx}`,
+          toSide: 'left',
+          toPtOverride: gTo,
         });
       }
 
@@ -1153,6 +1102,7 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
       const revMode = getEffectiveBranchMode(cfg.revisionMode, cfg.approvalMode, 'revision');
       const rejMode = getEffectiveBranchMode(cfg.rejectMode, cfg.approvalMode, 'reject');
       const targetSel: BpmnSelection = hasGw ? { kind: 'gateway', idx } : { kind: 'step', idx };
+      const srcNodeId = hasGw ? `gw-${idx}` : `step-${idx}`;
 
       if (allowed.includes('APPROVE') && approveTarget !== null) {
         if (cfg.approveTarget === 'CONDITIONAL_RULES') {
@@ -1173,14 +1123,12 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
             }
             if (ruleTarget) {
               addedCondEdge = true;
-              const from = getPortOrigin(idx, 'approve');
-              const to = getTargetAnchor(from, ruleTarget);
+              const spreadY = (rIdx - Math.min(rules.length - 1, 3) / 2) * 14;
+              const orig = getPortOrigin(idx, 'approve', spreadY);
+              const tInfo = resolveTargetSideAndId(orig, ruleTarget);
               const isBack = ruleTarget.kind === 'step' && ruleTarget.idx <= idx;
-              const edgeId = `edge-${idx}-cond-${rIdx}`;
-              const wps = edgeWaypointsMap[edgeId] || [];
-              const { path, midX, midY, points } = buildEdgePath(from, to, 'approve', isBack, wps, idx + rIdx);
-              list.push({
-                id: edgeId,
+              rawSpecs.push({
+                id: `edge-${idx}-cond-${rIdx}`,
                 fromIdx: idx,
                 selectTarget: targetSel,
                 branch: 'approve',
@@ -1190,24 +1138,23 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                 badgeBorder: '#ddd6fe',
                 badgeText: '#5b21b6',
                 markerId: 'arrow-conditional',
-                path,
-                midX,
-                midY,
-                from,
-                to,
-                waypoints: wps,
-                points,
+                from: { x: orig.x, y: orig.y },
+                fromSide: orig.side,
+                sourceNodeId: srcNodeId,
+                target: ruleTarget,
+                targetNodeId: tInfo.targetNodeId,
+                toSide: tInfo.side,
                 isDashed: true,
+                isBackward: isBack,
+                preferOuterSide: isBack ? 'top' : null,
+                rewirable: { fromIdx: idx, branch: 'approve', condRuleIdx: rIdx },
               });
             }
           });
 
-          const from = getPortOrigin(idx, 'approve');
-          const to = getTargetAnchor(from, approveTarget);
+          const orig = getPortOrigin(idx, 'approve', addedCondEdge ? 14 : 0);
+          const tInfo = resolveTargetSideAndId(orig, approveTarget);
           const isBack = approveTarget.kind === 'step' && approveTarget.idx <= idx;
-          const appEdgeId = `edge-${idx}-approve`;
-          const appWps = edgeWaypointsMap[appEdgeId] || [];
-          const { path, midX, midY, points } = buildEdgePath(from, to, 'approve', isBack, appWps, idx);
           const fbLabel =
             cfg.conditionalFallbackTarget === 'DYNAMIC_PICKER'
               ? 'پیش‌فرض شرط: انتخاب دستی'
@@ -1216,8 +1163,8 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
               : addedCondEdge
               ? 'پیش‌فرض شروط'
               : `شروط فیلد (${rules.length})`;
-          list.push({
-            id: appEdgeId,
+          rawSpecs.push({
+            id: `edge-${idx}-approve`,
             fromIdx: idx,
             selectTarget: targetSel,
             branch: 'approve',
@@ -1227,30 +1174,29 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
             badgeBorder: '#ddd6fe',
             badgeText: '#5b21b6',
             markerId: 'arrow-conditional',
-            path,
-            midX,
-            midY,
-            from,
-            to,
-            waypoints: appWps,
-            points,
+            from: { x: orig.x, y: orig.y },
+            fromSide: orig.side,
+            sourceNodeId: srcNodeId,
+            target: approveTarget,
+            targetNodeId: tInfo.targetNodeId,
+            toSide: tInfo.side,
             isDashed: true,
+            isBackward: isBack,
+            preferOuterSide: isBack ? 'top' : null,
+            rewirable: { fromIdx: idx, branch: 'approve' },
           });
         } else {
-          const from = getPortOrigin(idx, 'approve');
-          const to = getTargetAnchor(from, approveTarget);
+          const orig = getPortOrigin(idx, 'approve');
+          const tInfo = resolveTargetSideAndId(orig, approveTarget);
           const isBack = approveTarget.kind === 'step' && approveTarget.idx <= idx;
-          const appEdgeId = `edge-${idx}-approve`;
-          const appWps = edgeWaypointsMap[appEdgeId] || [];
-          const { path, midX, midY, points } = buildEdgePath(from, to, 'approve', isBack, appWps, idx);
           const customLbl = cfg.actionLabels?.APPROVE?.trim();
           const isDynamic = cfg.approveTarget === 'DYNAMIC_PICKER';
           const baseLbl = isDynamic
             ? 'انتخاب پویای سمت'
             : customLbl || (approveTarget.kind === 'end_approved' ? 'تایید نهایی' : 'تایید');
           const waitSuffix = cfg.approveBehavior === 'RECORD_AND_WAIT' ? ' · ثبت و صبر' : '';
-          list.push({
-            id: appEdgeId,
+          rawSpecs.push({
+            id: `edge-${idx}-approve`,
             fromIdx: idx,
             selectTarget: targetSel,
             branch: 'approve',
@@ -1265,27 +1211,26 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
             badgeBorder: isDynamic ? '#c7d2fe' : '#a7f3d0',
             badgeText: isDynamic ? '#3730a3' : '#065f46',
             markerId: isDynamic ? 'arrow-start' : 'arrow-approve',
-            path,
-            midX,
-            midY,
-            from,
-            to,
-            waypoints: appWps,
-            points,
+            from: { x: orig.x, y: orig.y },
+            fromSide: orig.side,
+            sourceNodeId: srcNodeId,
+            target: approveTarget,
+            targetNodeId: tInfo.targetNodeId,
+            toSide: tInfo.side,
             isDashed: isDynamic,
+            isBackward: isBack,
+            preferOuterSide: isBack ? 'top' : null,
+            rewirable: { fromIdx: idx, branch: 'approve' },
           });
         }
       }
 
       if (allowed.includes('REVISION') && revisionTarget !== null) {
-        const from = getPortOrigin(idx, 'revision');
-        const to = getTargetAnchor(from, revisionTarget);
+        const orig = getPortOrigin(idx, 'revision');
+        const tInfo = resolveTargetSideAndId(orig, revisionTarget);
         const isBack =
           revisionTarget.kind === 'creator' ||
           (revisionTarget.kind === 'step' && revisionTarget.idx <= idx);
-        const revEdgeId = `edge-${idx}-revision`;
-        const revWps = edgeWaypointsMap[revEdgeId] || [];
-        const { path, midX, midY, points } = buildEdgePath(from, to, 'revision', isBack, revWps, idx);
         const customLbl = cfg.actionLabels?.REVISION?.trim();
         const revLbl =
           customLbl ||
@@ -1295,8 +1240,8 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
             ? 'اصلاح ← رد'
             : 'اصلاح');
         const waitSuffix = cfg.revisionBehavior === 'RECORD_AND_WAIT' ? ' · ثبت و صبر' : '';
-        list.push({
-          id: revEdgeId,
+        rawSpecs.push({
+          id: `edge-${idx}-revision`,
           fromIdx: idx,
           selectTarget: targetSel,
           branch: 'revision',
@@ -1306,26 +1251,25 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
           badgeBorder: '#fde68a',
           badgeText: '#92400e',
           markerId: 'arrow-revision',
-          path,
-          midX,
-          midY,
-          from,
-          to,
-          waypoints: revWps,
-          points,
+          from: { x: orig.x, y: orig.y },
+          fromSide: orig.side,
+          sourceNodeId: srcNodeId,
+          target: revisionTarget,
+          targetNodeId: tInfo.targetNodeId,
+          toSide: tInfo.side,
           isDashed: true,
+          isBackward: isBack,
+          preferOuterSide: 'bottom',
+          rewirable: { fromIdx: idx, branch: 'revision' },
         });
       }
 
       if (allowed.includes('REJECT') && rejectTarget !== null) {
-        const from = getPortOrigin(idx, 'reject');
-        const to = getTargetAnchor(from, rejectTarget);
+        const orig = getPortOrigin(idx, 'reject');
+        const tInfo = resolveTargetSideAndId(orig, rejectTarget);
         const isBack =
           rejectTarget.kind === 'creator' ||
           (rejectTarget.kind === 'step' && rejectTarget.idx <= idx);
-        const rejEdgeId = `edge-${idx}-reject`;
-        const rejWps = edgeWaypointsMap[rejEdgeId] || [];
-        const { path, midX, midY, points } = buildEdgePath(from, to, 'reject', isBack, rejWps, idx);
         const customLbl = cfg.actionLabels?.REJECT?.trim();
         const rejLbl =
           customLbl ||
@@ -1335,8 +1279,8 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
             ? 'رد ← ثبت‌کننده'
             : 'رد ← گام');
         const waitSuffix = cfg.rejectBehavior === 'RECORD_AND_WAIT' ? ' · ثبت و صبر' : '';
-        list.push({
-          id: rejEdgeId,
+        rawSpecs.push({
+          id: `edge-${idx}-reject`,
           fromIdx: idx,
           selectTarget: targetSel,
           branch: 'reject',
@@ -1346,34 +1290,217 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
           badgeBorder: '#fecdd3',
           badgeText: '#9f1239',
           markerId: 'arrow-reject',
-          path,
-          midX,
-          midY,
-          from,
-          to,
-          waypoints: rejWps,
-          points,
+          from: { x: orig.x, y: orig.y },
+          fromSide: orig.side,
+          sourceNodeId: srcNodeId,
+          target: rejectTarget,
+          targetNodeId: tInfo.targetNodeId,
+          toSide: tInfo.side,
           isDashed: true,
+          isBackward: isBack,
+          preferOuterSide: rejectTarget.kind === 'creator' ? 'bottom' : 'top',
+          rewirable: { fromIdx: idx, branch: 'reject' },
         });
       }
     });
 
-    return list;
+    // Build obstacle rectangles for collision avoidance
+    const obstacles: RouterRect[] = [
+      { id: 'start', x: startPos.x, y: startPos.y, w: CIRCLE_SIZE, h: CIRCLE_SIZE },
+      { id: 'creator', x: creatorPos.x, y: creatorPos.y, w: CREATOR_W, h: CREATOR_H },
+      { id: 'end_approved', x: endApprovedPos.x, y: endApprovedPos.y, w: CIRCLE_SIZE, h: CIRCLE_SIZE },
+      { id: 'end_rejected', x: endRejectedPos.x, y: endRejectedPos.y, w: CIRCLE_SIZE, h: CIRCLE_SIZE },
+    ];
+    steps.forEach((_, i) => {
+      const sp = getStepPos(i);
+      obstacles.push({ id: `step-${i}`, x: sp.x, y: sp.y, w: NODE_W, h: NODE_H });
+      if (stepHasGateway(i)) {
+        const gp = getGatewayPos(i);
+        obstacles.push({ id: `gw-${i}`, x: gp.x, y: gp.y, w: GW_SIZE, h: GW_SIZE });
+      }
+    });
+    notificationsList.forEach((nf, nIdx) => {
+      const np = getNotificationPos(nf, nIdx);
+      obstacles.push({ id: `notif-${nf.id}`, x: np.x, y: np.y, w: NOTIF_W, h: NOTIF_H });
+    });
+
+    // Count incoming edges per (targetNodeId, toSide) so parallel arrivals spread cleanly apart
+    const arrivalCounts = new Map<string, number>();
+    const arrivalCursors = new Map<string, number>();
+    for (const sp of rawSpecs) {
+      if (sp.toPtOverride) continue;
+      const k = `${sp.targetNodeId}:${sp.toSide}`;
+      arrivalCounts.set(k, (arrivalCounts.get(k) || 0) + 1);
+    }
+
+    const usedVTracks: VTrack[] = [];
+    const usedHTracks: HTrack[] = [];
+    const placedLabels: LabelBox[] = [];
+
+    return rawSpecs.map((spec, specIdx) => {
+      let toPt: { x: number; y: number };
+      if (spec.toPtOverride) {
+        toPt = spec.toPtOverride;
+      } else {
+        const k = `${spec.targetNodeId}:${spec.toSide}`;
+        const totalOnFace = arrivalCounts.get(k) || 1;
+        const idxOnFace = arrivalCursors.get(k) || 0;
+        arrivalCursors.set(k, idxOnFace + 1);
+        const stepSpread =
+          spec.targetNodeId.startsWith('end_') ? 16 : spec.targetNodeId === 'creator' ? 24 : 22;
+        const offsetAlongFace =
+          totalOnFace <= 1 ? 0 : Math.round((idxOnFace - (totalOnFace - 1) / 2) * stepSpread);
+        toPt = getTargetAnchorWithOffset(
+          spec.target as ResolvedTarget,
+          spec.toSide,
+          offsetAlongFace
+        );
+      }
+
+      const customWps = edgeWaypointsMap[spec.id] || [];
+
+      if (customWps.length > 0) {
+        const pts = [spec.from, ...customWps, toPt];
+        const path =
+          connectorStyle === 'ORTHOGONAL'
+            ? buildRoundedOrthogonalPath(pts, 12)
+            : buildSmoothCurveThroughPoints(pts);
+        const labelPos = spec.label
+          ? findClearLabelPosition(pts, spec.label, obstacles, placedLabels)
+          : { x: Math.round((spec.from.x + toPt.x) / 2), y: Math.round((spec.from.y + toPt.y) / 2) };
+        return {
+          ...spec,
+          to: toPt,
+          path,
+          midX: labelPos.x,
+          midY: labelPos.y,
+          waypoints: customWps,
+          points: pts,
+        };
+      }
+
+      if (spec.branch === 'task_to_gateway') {
+        const midX = Math.round((spec.from.x + toPt.x) / 2);
+        const pts = [
+          spec.from,
+          { x: midX, y: spec.from.y },
+          { x: midX, y: toPt.y },
+          toPt,
+        ];
+        const path =
+          connectorStyle === 'ORTHOGONAL'
+            ? buildRoundedOrthogonalPath(pts, 8)
+            : `M ${spec.from.x} ${spec.from.y} L ${toPt.x} ${toPt.y}`;
+        return {
+          ...spec,
+          to: toPt,
+          path,
+          midX,
+          midY: Math.round((spec.from.y + toPt.y) / 2),
+          waypoints: customWps,
+          points: [spec.from, toPt],
+        };
+      }
+
+      if (connectorStyle === 'ORTHOGONAL') {
+        const routed = routeCleanOrthogonalEdge({
+          from: spec.from,
+          to: toPt,
+          fromSide: spec.fromSide,
+          toSide: spec.toSide,
+          sourceNodeId: spec.sourceNodeId,
+          targetNodeId: spec.targetNodeId,
+          obstacles,
+          usedVTracks,
+          usedHTracks,
+          slotIndex: specIdx,
+          preferOuterSide: spec.preferOuterSide || null,
+        });
+        const labelPos = spec.label
+          ? findClearLabelPosition(routed.points, spec.label, obstacles, placedLabels)
+          : { x: routed.midX, y: routed.midY };
+        return {
+          ...spec,
+          to: toPt,
+          path: buildRoundedOrthogonalPath(routed.points, 10),
+          midX: labelPos.x,
+          midY: labelPos.y,
+          waypoints: customWps,
+          points: routed.points,
+        };
+      }
+
+      // Smooth Bezier curve mode (staggered per slot so lines separate cleanly)
+      const slotOffset = ((specIdx % 5) - 2) * 18;
+      if (spec.branch === 'start') {
+        const dx = Math.max(50, Math.abs(toPt.x - spec.from.x) * 0.45);
+        const path = `M ${spec.from.x} ${spec.from.y} C ${spec.from.x + dx} ${spec.from.y}, ${toPt.x - dx} ${toPt.y}, ${toPt.x} ${toPt.y}`;
+        return {
+          ...spec,
+          to: toPt,
+          path,
+          midX: Math.round((spec.from.x + toPt.x) / 2),
+          midY: Math.round((spec.from.y + toPt.y) / 2),
+          waypoints: customWps,
+          points: [spec.from, toPt],
+        };
+      }
+      if (spec.isBackward) {
+        const arcDepth = (spec.branch === 'revision' ? 92 : 138) + (specIdx % 4) * 32;
+        const peakY = Math.max(spec.from.y, toPt.y) + arcDepth;
+        const path = `M ${spec.from.x} ${spec.from.y} C ${spec.from.x} ${peakY}, ${toPt.x} ${peakY}, ${toPt.x} ${toPt.y}`;
+        const labelPos = findClearLabelPosition(
+          [spec.from, { x: Math.round((spec.from.x + toPt.x) / 2), y: peakY }, toPt],
+          spec.label || '',
+          obstacles,
+          placedLabels
+        );
+        return {
+          ...spec,
+          to: toPt,
+          path,
+          midX: labelPos.x,
+          midY: Math.round(0.125 * spec.from.y + 0.75 * peakY + 0.125 * toPt.y),
+          waypoints: customWps,
+          points: [spec.from, toPt],
+        };
+      }
+      const c1x = spec.from.x + (spec.fromSide === 'right' ? 70 : spec.fromSide === 'left' ? -70 : 0);
+      const c1y = spec.from.y + (spec.fromSide === 'bottom' ? 70 : spec.fromSide === 'top' ? -70 : slotOffset);
+      const c2x = toPt.x + (spec.toSide === 'left' ? -70 : spec.toSide === 'right' ? 70 : 0);
+      const c2y = toPt.y + (spec.toSide === 'top' ? -70 : spec.toSide === 'bottom' ? 70 : slotOffset);
+      const path = `M ${spec.from.x} ${spec.from.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${toPt.x} ${toPt.y}`;
+      return {
+        ...spec,
+        to: toPt,
+        path,
+        midX: Math.round(0.125 * spec.from.x + 0.375 * c1x + 0.375 * c2x + 0.125 * toPt.x),
+        midY: Math.round(0.125 * spec.from.y + 0.375 * c1y + 0.375 * c2y + 0.125 * toPt.y),
+        waypoints: customWps,
+        points: [spec.from, toPt],
+      };
+    });
   }, [
     steps,
     startPos,
     creatorPos,
+    endApprovedPos,
+    endRejectedPos,
+    notificationsList,
     diagram.startTrigger,
+    connectorStyle,
     edgeWaypointsMap,
     hasAnyCreatorReturnRoute,
     getAllowedActions,
     stepHasGateway,
     getStepPos,
     getGatewayPos,
+    getNotificationPos,
+    getStartOrigin,
     resolveOutgoingTargets,
     getPortOrigin,
-    getTargetAnchor,
-    buildEdgePath,
+    resolveTargetSideAndId,
+    getTargetAnchorWithOffset,
   ]);
 
   const notifEdges = useMemo(() => {
@@ -1572,15 +1699,38 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={onAutoLayout}
-            className="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition shadow-2xs"
-            title="مرتب‌سازی خودکار و تمیز گره‌ها و مسیرها بدون تداخل"
-          >
-            <LayoutGrid className="w-3.5 h-3.5 text-indigo-600" />
-            <span>مرتب‌سازی خودکار گردش</span>
-          </button>
+          <div className="inline-flex items-center rounded-lg border border-indigo-200 bg-indigo-50/60 p-0.5 gap-0.5">
+            {(
+              [
+                { key: 'HORIZONTAL', label: 'عرضی', title: 'چیدمان افقی (چپ به راست)' },
+                { key: 'VERTICAL', label: 'طولی', title: 'چیدمان عمودی (بالا به پایین)' },
+                { key: 'GRID', label: 'مربعی', title: 'چیدمان مربعی / شبکه‌ای با خیابان‌های جدا' },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.key}
+                type="button"
+                onClick={() => onAutoLayout(m.key)}
+                title={m.title}
+                className={`px-2 py-1 rounded-md text-[10px] font-extrabold cursor-pointer transition ${
+                  layoutDirection === m.key
+                    ? 'bg-indigo-600 text-white shadow-2xs'
+                    : 'text-indigo-800 hover:bg-indigo-100'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => onAutoLayout(layoutDirection)}
+              className="px-2.5 py-1 rounded-md bg-white hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition shadow-2xs mr-0.5"
+              title="مرتب‌سازی خودکار و تمیز گره‌ها و خطوط بدون تداخل"
+            >
+              <LayoutGrid className="w-3.5 h-3.5 text-indigo-600" />
+              <span>مرتب‌سازی خودکار</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -1721,13 +1871,17 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
       {connecting && (
         <div className="px-4 py-2 bg-indigo-600 text-white text-xs font-bold flex items-center justify-between gap-2 shrink-0">
           <span>
-            در حال رسم مسیر «
-            {connecting.branch === 'approve'
-              ? 'تایید'
-              : connecting.branch === 'revision'
-              ? 'اصلاح'
-              : 'رد'}
-            » از گام {connecting.fromIdx + 1}: روی گام مقصد، «کارتابل ثبت‌کننده (اصلاح)» یا گره پایان مورد نظر کلیک کنید.
+            {connecting.rewireEdgeId
+              ? connecting.branch === 'start'
+                ? 'انتخاب گام آغازین جدید: خط شروع را روی گام مورد نظر رها کنید یا کلیک کنید.'
+                : 'در حال جابه‌جایی اتصال خط: روی سمت/گام جدید یا گره پایان رها کنید (یا روی فضای خالی رها کنید تا قطع شود).'
+              : `در حال رسم مسیر «${
+                  connecting.branch === 'approve'
+                    ? 'تایید'
+                    : connecting.branch === 'revision'
+                    ? 'اصلاح'
+                    : 'رد'
+                }» از گام ${connecting.fromIdx + 1}: روی گام مقصد، «کارتابل ثبت‌کننده (اصلاح)» یا گره پایان مورد نظر کلیک یا رها کنید.`}
           </span>
           <button
             type="button"
@@ -1745,18 +1899,39 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
             <Move className="w-3.5 h-3.5 text-amber-600 shrink-0" />
             <span>
               {edgeEditMode
-                ? 'ویرایش مسیر خطوط فعال است: روی هر خط با موس بکشید یا دستگیره‌های (+) را جابه‌جا کنید تا خط از مسیر دلخواه عبور کند. برای حذف هر نقطه شکست، روی آن دابل‌کلیک کنید.'
-                : 'یک خط اتصال انتخاب شده است: می‌توانید دستگیره‌های روی خط را با موس بکشید و مسیر خط را دقیق تنظیم کنید (دابل‌کلیک روی نقطه برای حذف).'}
+                ? 'ویرایش مسیر خطوط فعال است: روی هر خط نقاط شکست اضافه/جابه‌جا کنید یا سرِ فلش هر خط را بکشید و به سمت دیگری بچسبانید.'
+                : 'خط انتخاب شده است: سرِ فلش (دایره انتهای خط) را بکشید تا خط را از این سمت بکنید و به سمت دیگری بچسبانید یا جدا کنید.'}
             </span>
           </div>
           <div className="flex items-center gap-1.5">
+            {selectedEdgeId &&
+              (() => {
+                const selEdge = edges.find((ed) => ed.id === selectedEdgeId);
+                if (!selEdge?.rewirable || selEdge.rewirable.branch === 'start' || !onDisconnectBranch) {
+                  return null;
+                }
+                const rw = selEdge.rewirable;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDisconnectBranch(rw.fromIdx, rw.branch as BpmnBranchKind, rw.condRuleIdx);
+                      setSelectedEdgeId(null);
+                    }}
+                    className="px-2.5 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer transition"
+                  >
+                    <Unlink className="w-3 h-3" />
+                    <span>کندن / قطع اتصال این خط</span>
+                  </button>
+                );
+              })()}
             {selectedEdgeId && (edgeWaypointsMap[selectedEdgeId]?.length || 0) > 0 && (
               <button
                 type="button"
                 onClick={() => updateEdgeWaypoints(selectedEdgeId, [])}
                 className="px-2.5 py-0.5 rounded-lg bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer transition"
               >
-                بازنشانی این خط
+                بازنشانی مسیر خط
               </button>
             )}
             <button
@@ -1913,6 +2088,7 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                 </defs>
 
                 {edges.map((edge) => {
+                  const isBeingRewired = connecting?.rewireEdgeId === edge.id;
                   const isEdgeSelected = selectedEdgeId === edge.id;
                   const isFocused =
                     isEdgeSelected ||
@@ -1924,8 +2100,17 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                         edge.fromIdx === activeSelection.idx);
                   const showHandles = isEdgeSelected || edgeEditMode;
 
+                  // Pull target-end rewire plug slightly back from arrowhead so it sits cleanly in front of target box
+                  const pts = edge.points;
+                  const lastPt = pts[pts.length - 1] || edge.to;
+                  const prevPt = pts.length >= 2 ? pts[pts.length - 2] : edge.from;
+                  const segLen = Math.hypot(lastPt.x - prevPt.x, lastPt.y - prevPt.y) || 1;
+                  const pullBack = Math.min(14, segLen * 0.45);
+                  const gripX = Math.round(lastPt.x - ((lastPt.x - prevPt.x) / segLen) * pullBack);
+                  const gripY = Math.round(lastPt.y - ((lastPt.y - prevPt.y) / segLen) * pullBack);
+
                   return (
-                    <g key={edge.id}>
+                    <g key={edge.id} style={{ opacity: isBeingRewired ? 0.22 : 1 }}>
                       {isEdgeSelected && (
                         <path
                           d={edge.path}
@@ -1943,7 +2128,7 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                         strokeWidth={isEdgeSelected ? 3 : isFocused ? 2.5 : 1.75}
                         strokeDasharray={edge.isDashed ? '6 4' : undefined}
                         markerEnd={`url(#${edge.markerId})`}
-                        opacity={isFocused || edgeEditMode ? 1 : 0.78}
+                        opacity={isFocused || edgeEditMode ? 1 : 0.85}
                       />
                       {/* Wide interactive hit area so users can click or drag any line */}
                       <path
@@ -2068,6 +2253,42 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                             </g>
                           ))}
                         </>
+                      )}
+
+                      {/* Draggable target-tip plug grip to detach & reattach any edge onto another target */}
+                      {edge.rewirable && !connecting && (
+                        <g
+                          className="pointer-events-auto cursor-grab active:cursor-grabbing group"
+                          onClick={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => {
+                            if (!edge.rewirable) return;
+                            setSelectedEdgeId(edge.id);
+                            startPortConnect(
+                              e,
+                              edge.rewirable.fromIdx,
+                              edge.rewirable.branch,
+                              edge.from,
+                              {
+                                condRuleIdx: edge.rewirable.condRuleIdx,
+                                rewireEdgeId: edge.id,
+                              }
+                            );
+                          }}
+                        >
+                          <title>
+                            بکشید تا این خط را از سمت فعلی جدا کنید و به سمت دیگر بچسبانید (رها کردن در فضای خالی = قطع اتصال)
+                          </title>
+                          <circle cx={gripX} cy={gripY} r={11} fill="transparent" />
+                          <circle
+                            cx={gripX}
+                            cy={gripY}
+                            r={isEdgeSelected || isFocused ? 5.5 : 4}
+                            fill="#ffffff"
+                            stroke={edge.color}
+                            strokeWidth={2}
+                            opacity={isEdgeSelected || isFocused || edgeEditMode ? 0.98 : 0.55}
+                          />
+                        </g>
                       )}
                     </g>
                   );
@@ -2199,9 +2420,14 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                 })}
 
                 {connecting && (() => {
-                  const from = getPortOrigin(connecting.fromIdx, connecting.branch);
+                  const from =
+                    connecting.branch === 'start'
+                      ? getStartOrigin()
+                      : getPortOrigin(connecting.fromIdx, connecting.branch);
                   const previewColor =
-                    connecting.branch === 'approve'
+                    connecting.branch === 'start'
+                      ? '#4f46e5'
+                      : connecting.branch === 'approve'
                       ? '#059669'
                       : connecting.branch === 'revision'
                       ? '#d97706'
@@ -2215,6 +2441,15 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                       stroke={previewColor}
                       strokeWidth={2.5}
                       strokeDasharray="6 4"
+                      markerEnd={`url(#${
+                        connecting.branch === 'start'
+                          ? 'arrow-start'
+                          : connecting.branch === 'approve'
+                          ? 'arrow-approve'
+                          : connecting.branch === 'revision'
+                          ? 'arrow-revision'
+                          : 'arrow-reject'
+                      })`}
                     />
                   );
                 })()}
@@ -2367,6 +2602,12 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                 }}
                 onPointerEnter={() => connecting && setHoverTargetKey('creator')}
                 onPointerLeave={() => hoverTargetKey === 'creator' && setHoverTargetKey(null)}
+                onPointerUp={(e) => {
+                  if (connecting && connecting.hasMoved) {
+                    e.stopPropagation();
+                    completeConnection({ kind: 'creator' });
+                  }
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (connecting) {
@@ -2384,7 +2625,7 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                 dir="rtl"
                 className={`absolute z-20 rounded-xl bg-amber-50 border-2 px-2.5 flex flex-col items-center justify-center transition ${
                   connecting
-                    ? connecting.branch !== 'approve'
+                    ? connecting.branch !== 'approve' && connecting.branch !== 'start'
                       ? 'cursor-crosshair ring-4 ring-amber-300 border-amber-600 scale-105'
                       : 'opacity-40 cursor-not-allowed border-amber-400'
                     : activeSelection.kind === 'creator_return'
@@ -2431,6 +2672,12 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                 }}
                 onPointerEnter={() => connecting && setHoverTargetKey('end_approved')}
                 onPointerLeave={() => hoverTargetKey === 'end_approved' && setHoverTargetKey(null)}
+                onPointerUp={(e) => {
+                  if (connecting && connecting.hasMoved) {
+                    e.stopPropagation();
+                    completeConnection({ kind: 'end_approved' });
+                  }
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (connecting) {
@@ -2490,6 +2737,12 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                 }}
                 onPointerEnter={() => connecting && setHoverTargetKey('end_rejected')}
                 onPointerLeave={() => hoverTargetKey === 'end_rejected' && setHoverTargetKey(null)}
+                onPointerUp={(e) => {
+                  if (connecting && connecting.hasMoved) {
+                    e.stopPropagation();
+                    completeConnection({ kind: 'end_rejected' });
+                  }
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (connecting) {
@@ -2555,6 +2808,12 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                       }}
                       onPointerEnter={() => connecting && setHoverTargetKey(`step-${idx}`)}
                       onPointerLeave={() => hoverTargetKey === `step-${idx}` && setHoverTargetKey(null)}
+                      onPointerUp={(e) => {
+                        if (connecting && connecting.hasMoved) {
+                          e.stopPropagation();
+                          completeConnection({ kind: 'step', stepOrder: idx + 1 });
+                        }
+                      }}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (connecting) {
@@ -2834,14 +3093,14 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                             {allowed.includes('APPROVE') && (
                               <button
                                 type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
+                                onPointerDown={(e) => {
                                   selectEl({ kind: 'step', idx });
                                   const orig = getPortOrigin(idx, 'approve');
-                                  setConnecting({ fromIdx: idx, branch: 'approve', mouseX: orig.x + 25, mouseY: orig.y });
+                                  startPortConnect(e, idx, 'approve', orig);
                                 }}
-                                className="px-1.5 py-0.5 rounded bg-emerald-100 hover:bg-emerald-600 hover:text-white text-emerald-800 font-bold cursor-pointer transition"
-                                title="رسم اتصال مسیر تایید / ارسال"
+                                onClick={(e) => e.stopPropagation()}
+                                className="px-1.5 py-0.5 rounded bg-emerald-100 hover:bg-emerald-600 hover:text-white text-emerald-800 font-bold cursor-crosshair transition"
+                                title="بکشید یا کلیک کنید تا مسیر تایید / ارسال را به سمت دلخواه وصل کنید"
                               >
                                 اتصال
                               </button>
@@ -2876,6 +3135,50 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                           </button>
                         )}
                       </div>
+
+                      {/* Direct Card Edge Ports when no Gateway Diamond is attached */}
+                      {!hasGw && allowed.includes('REVISION') && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) => {
+                            selectEl({ kind: 'step', idx });
+                            startPortConnect(e, idx, 'revision', getPortOrigin(idx, 'revision'));
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                          style={{ left: `${NODE_W / 2 - 9}px`, bottom: '-9px' }}
+                          className={`absolute w-[18px] h-[18px] rounded-full border-2 flex items-center justify-center cursor-crosshair transition shadow-2xs ${
+                            connecting?.fromIdx === idx && connecting.branch === 'revision'
+                              ? 'bg-amber-600 border-white text-white scale-110'
+                              : st.config.onRevisionAction === 'NONE'
+                              ? 'bg-white border-dashed border-amber-400 text-amber-500 hover:bg-amber-500 hover:text-white'
+                              : 'bg-white border-amber-500 text-amber-700 hover:bg-amber-500 hover:text-white'
+                          }`}
+                          title="بکشید یا کلیک کنید برای اتصال مسیر اصلاح"
+                        >
+                          <AlertTriangle className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                      {!hasGw && allowed.includes('REJECT') && (
+                        <button
+                          type="button"
+                          onPointerDown={(e) => {
+                            selectEl({ kind: 'step', idx });
+                            startPortConnect(e, idx, 'reject', getPortOrigin(idx, 'reject'));
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                          style={{ left: `${NODE_W / 2 - 9}px`, top: '-9px' }}
+                          className={`absolute w-[18px] h-[18px] rounded-full border-2 flex items-center justify-center cursor-crosshair transition shadow-2xs ${
+                            connecting?.fromIdx === idx && connecting.branch === 'reject'
+                              ? 'bg-rose-600 border-white text-white scale-110'
+                              : st.config.onRejectAction === 'NONE'
+                              ? 'bg-white border-dashed border-rose-400 text-rose-500 hover:bg-rose-600 hover:text-white'
+                              : 'bg-white border-rose-600 text-rose-700 hover:bg-rose-600 hover:text-white'
+                          }`}
+                          title="بکشید یا کلیک کنید برای اتصال مسیر رد"
+                        >
+                          <XCircle className="w-2.5 h-2.5" />
+                        </button>
+                      )}
                     </div>
 
                     {/* VISIO 45-DEGREE DIAMOND DECISION GATEWAY */}
@@ -2952,12 +3255,11 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                         {allowed.includes('APPROVE') && (
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
+                            onPointerDown={(e) => {
                               selectEl({ kind: 'gateway', idx });
-                              const orig = getPortOrigin(idx, 'approve');
-                              setConnecting({ fromIdx: idx, branch: 'approve', mouseX: orig.x + 30, mouseY: orig.y });
+                              startPortConnect(e, idx, 'approve', getPortOrigin(idx, 'approve'));
                             }}
+                            onClick={(e) => e.stopPropagation()}
                             style={{ right: '-10px', top: `${GW_SIZE / 2 - 10}px` }}
                             className={`absolute w-5 h-5 rounded-full border-2 flex items-center justify-center cursor-crosshair transition shadow-xs ${
                               connecting?.fromIdx === idx && connecting.branch === 'approve'
@@ -2968,8 +3270,8 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                             }`}
                             title={
                               st.config.approveTarget === 'NONE'
-                                ? 'مسیر تایید متصل نشده — کلیک کنید و روی مقصد بزنید'
-                                : 'اتصال مسیر تایید از لوزی شرط'
+                                ? 'مسیر تایید متصل نشده — بکشید یا کلیک کنید و روی مقصد بزنید'
+                                : 'بکشید یا کلیک کنید برای تغییر مسیر تایید'
                             }
                           >
                             <CheckCircle2 className="w-3 h-3" />
@@ -2979,12 +3281,11 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                         {allowed.includes('REVISION') && (
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
+                            onPointerDown={(e) => {
                               selectEl({ kind: 'gateway', idx });
-                              const orig = getPortOrigin(idx, 'revision');
-                              setConnecting({ fromIdx: idx, branch: 'revision', mouseX: orig.x, mouseY: orig.y + 30 });
+                              startPortConnect(e, idx, 'revision', getPortOrigin(idx, 'revision'));
                             }}
+                            onClick={(e) => e.stopPropagation()}
                             style={{ left: `${GW_SIZE / 2 - 10}px`, bottom: '-10px' }}
                             className={`absolute w-5 h-5 rounded-full border-2 flex items-center justify-center cursor-crosshair transition shadow-xs ${
                               connecting?.fromIdx === idx && connecting.branch === 'revision'
@@ -2995,8 +3296,8 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                             }`}
                             title={
                               st.config.onRevisionAction === 'NONE'
-                                ? 'مسیر اصلاح متصل نشده — کلیک کنید و روی مقصد بزنید'
-                                : 'اتصال مسیر اصلاح از لوزی شرط'
+                                ? 'مسیر اصلاح متصل نشده — بکشید یا کلیک کنید و روی مقصد بزنید'
+                                : 'بکشید یا کلیک کنید برای تغییر مسیر اصلاح'
                             }
                           >
                             <AlertTriangle className="w-3 h-3" />
@@ -3006,12 +3307,11 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                         {allowed.includes('REJECT') && (
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
+                            onPointerDown={(e) => {
                               selectEl({ kind: 'gateway', idx });
-                              const orig = getPortOrigin(idx, 'reject');
-                              setConnecting({ fromIdx: idx, branch: 'reject', mouseX: orig.x, mouseY: orig.y - 30 });
+                              startPortConnect(e, idx, 'reject', getPortOrigin(idx, 'reject'));
                             }}
+                            onClick={(e) => e.stopPropagation()}
                             style={{ left: `${GW_SIZE / 2 - 10}px`, top: '-10px' }}
                             className={`absolute w-5 h-5 rounded-full border-2 flex items-center justify-center cursor-crosshair transition shadow-xs ${
                               connecting?.fromIdx === idx && connecting.branch === 'reject'
@@ -3022,8 +3322,8 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                             }`}
                             title={
                               st.config.onRejectAction === 'NONE'
-                                ? 'مسیر رد متصل نشده — کلیک کنید و روی مقصد بزنید'
-                                : 'اتصال مسیر رد از لوزی شرط'
+                                ? 'مسیر رد متصل نشده — بکشید یا کلیک کنید و روی مقصد بزنید'
+                                : 'بکشید یا کلیک کنید برای تغییر مسیر رد'
                             }
                           >
                             <XCircle className="w-3 h-3" />

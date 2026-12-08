@@ -680,7 +680,8 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
   const handleConnectBpmnBranch = (
     fromIdx: number,
     branch: BpmnBranchKind,
-    target: BpmnConnectTarget
+    target: BpmnConnectTarget,
+    condRuleIdx?: number
   ) => {
     setSteps((prev) => {
       const copy = [...prev];
@@ -688,14 +689,35 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
       if (!step) return prev;
       const nextCfg = { ...step.config };
 
-      if (branch === 'approve') {
+      if (
+        branch === 'approve' &&
+        condRuleIdx !== undefined &&
+        nextCfg.approveTarget === 'CONDITIONAL_RULES' &&
+        Array.isArray(nextCfg.fieldRoutingRules) &&
+        nextCfg.fieldRoutingRules[condRuleIdx]
+      ) {
+        if (target.kind === 'end_approved' || target.kind === 'step') {
+          nextCfg.fieldRoutingRules = nextCfg.fieldRoutingRules.map((r, rIdx) =>
+            rIdx === condRuleIdx
+              ? {
+                  ...r,
+                  targetKind: target.kind === 'end_approved' ? 'END_APPROVED' : 'STEP',
+                  targetStepOrder: target.kind === 'step' ? target.stepOrder : undefined,
+                }
+              : r
+          );
+        }
+      } else if (branch === 'approve') {
         if (target.kind === 'end_approved') {
           nextCfg.approveTarget = 'END_APPROVED';
           nextCfg.onApproveStepOrder = undefined;
         } else if (target.kind === 'step') {
-          if (target.stepOrder === fromIdx + 2) {
+          if (target.stepOrder === fromIdx + 2 && nextCfg.approveTarget !== 'CONDITIONAL_RULES') {
             nextCfg.approveTarget = 'NEXT_STEP';
             nextCfg.onApproveStepOrder = undefined;
+          } else if (nextCfg.approveTarget === 'CONDITIONAL_RULES') {
+            nextCfg.conditionalFallbackTarget = 'CUSTOM_STEP';
+            nextCfg.conditionalFallbackStepOrder = target.stepOrder;
           } else {
             nextCfg.approveTarget = 'CUSTOM_STEP';
             nextCfg.onApproveStepOrder = target.stepOrder;
@@ -744,13 +766,147 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
       copy[fromIdx] = { ...step, config: nextCfg };
       return copy;
     });
+
+    const edgeKey =
+      condRuleIdx !== undefined ? `edge-${fromIdx}-cond-${condRuleIdx}` : `edge-${fromIdx}-${branch}`;
+    setDiagramLayout((prev) => {
+      if (!prev.edgeWaypoints || !prev.edgeWaypoints[edgeKey]) return prev;
+      const nextWps = { ...prev.edgeWaypoints };
+      delete nextWps[edgeKey];
+      return { ...prev, edgeWaypoints: nextWps };
+    });
   };
 
-  const handleAutoLayoutBpmn = () => {
+  const handleDisconnectBpmnBranch = (
+    fromIdx: number,
+    branch: BpmnBranchKind,
+    condRuleIdx?: number
+  ) => {
+    setSteps((prev) => {
+      const copy = [...prev];
+      const step = copy[fromIdx];
+      if (!step) return prev;
+      const nextCfg = { ...step.config };
+
+      if (
+        branch === 'approve' &&
+        condRuleIdx !== undefined &&
+        nextCfg.approveTarget === 'CONDITIONAL_RULES' &&
+        Array.isArray(nextCfg.fieldRoutingRules) &&
+        nextCfg.fieldRoutingRules[condRuleIdx]
+      ) {
+        nextCfg.fieldRoutingRules = nextCfg.fieldRoutingRules.map((r, rIdx) =>
+          rIdx === condRuleIdx ? { ...r, enabled: false } : r
+        );
+      } else if (branch === 'approve') {
+        nextCfg.approveTarget = 'NONE';
+        nextCfg.onApproveStepOrder = undefined;
+      } else if (branch === 'revision') {
+        nextCfg.onRevisionAction = 'NONE';
+        nextCfg.onRevisionStepOrder = undefined;
+      } else {
+        nextCfg.onRejectAction = 'NONE';
+        nextCfg.onRejectStepOrder = undefined;
+      }
+
+      copy[fromIdx] = { ...step, config: nextCfg };
+      return copy;
+    });
+
+    const edgeKey =
+      condRuleIdx !== undefined ? `edge-${fromIdx}-cond-${condRuleIdx}` : `edge-${fromIdx}-${branch}`;
+    setDiagramLayout((prev) => {
+      if (!prev.edgeWaypoints || !prev.edgeWaypoints[edgeKey]) return prev;
+      const nextWps = { ...prev.edgeWaypoints };
+      delete nextWps[edgeKey];
+      return { ...prev, edgeWaypoints: nextWps };
+    });
+  };
+
+  const handleReorderStartStep = (targetStepIdx: number) => {
+    if (targetStepIdx <= 0 || targetStepIdx >= steps.length) return;
+    const oldLen = steps.length;
+    const oldToNewIdx = new Array<number>(oldLen);
+    oldToNewIdx[targetStepIdx] = 0;
+    let cursor = 1;
+    for (let i = 0; i < oldLen; i++) {
+      if (i !== targetStepIdx) {
+        oldToNewIdx[i] = cursor++;
+      }
+    }
+
+    const remapOrder = (ord?: number) => {
+      if (!ord || ord < 1 || ord > oldLen) return ord;
+      return oldToNewIdx[ord - 1] + 1;
+    };
+
+    setSteps((prev) => {
+      // Materialize implicit relative references before reordering so no line jumps unexpectedly
+      const materialized = prev.map((st, idx) => {
+        const cfg = { ...st.config };
+        if ((!cfg.approveTarget || cfg.approveTarget === 'NEXT_STEP') && idx + 1 < prev.length) {
+          cfg.approveTarget = 'CUSTOM_STEP';
+          cfg.onApproveStepOrder = idx + 2;
+        }
+        if (cfg.onRevisionAction === 'RETURN_PREV' && idx > 0) {
+          cfg.onRevisionAction = 'CUSTOM_STEP';
+          cfg.onRevisionStepOrder = idx;
+        } else if (cfg.onRevisionAction === 'RETURN_STEP_1') {
+          cfg.onRevisionAction = 'CUSTOM_STEP';
+          cfg.onRevisionStepOrder = 1;
+        }
+        if (cfg.onRejectAction === 'RETURN_PREV' && idx > 0) {
+          cfg.onRejectAction = 'CUSTOM_STEP';
+          cfg.onRejectStepOrder = idx;
+        } else if (cfg.onRejectAction === 'RETURN_STEP_1') {
+          cfg.onRejectAction = 'CUSTOM_STEP';
+          cfg.onRejectStepOrder = 1;
+        }
+        return { ...st, config: cfg };
+      });
+
+      const reordered = new Array<EditableStep>(oldLen);
+      materialized.forEach((st, oldIdx) => {
+        const cfg = { ...st.config };
+        if (cfg.onApproveStepOrder) cfg.onApproveStepOrder = remapOrder(cfg.onApproveStepOrder);
+        if (cfg.onRevisionStepOrder) cfg.onRevisionStepOrder = remapOrder(cfg.onRevisionStepOrder);
+        if (cfg.onRejectStepOrder) cfg.onRejectStepOrder = remapOrder(cfg.onRejectStepOrder);
+        if (cfg.conditionalFallbackStepOrder) {
+          cfg.conditionalFallbackStepOrder = remapOrder(cfg.conditionalFallbackStepOrder);
+        }
+        if (Array.isArray(cfg.fieldRoutingRules)) {
+          cfg.fieldRoutingRules = cfg.fieldRoutingRules.map((r) => ({
+            ...r,
+            targetStepOrder: r.targetStepOrder ? remapOrder(r.targetStepOrder) : r.targetStepOrder,
+            continuationStepOrder: r.continuationStepOrder
+              ? remapOrder(r.continuationStepOrder) || null
+              : r.continuationStepOrder,
+          }));
+        }
+        reordered[oldToNewIdx[oldIdx]] = { ...st, config: cfg };
+      });
+      return reordered;
+    });
+
+    setDiagramLayout((prev) => ({
+      ...prev,
+      edgeWaypoints: {},
+      notifications: (prev.notifications || []).map((nf) => ({
+        ...nf,
+        sourceStepOrder: nf.sourceStepOrder ? remapOrder(nf.sourceStepOrder) || null : nf.sourceStepOrder,
+      })),
+    }));
+    setSelectedStepIdx(0);
+    setSelection({ kind: 'step', idx: 0 });
+  };
+
+  const handleAutoLayoutBpmn = (requestedDir?: 'HORIZONTAL' | 'VERTICAL' | 'GRID') => {
     const n = steps.length;
     if (n === 0) return;
+    const layoutDir: 'HORIZONTAL' | 'VERTICAL' | 'GRID' =
+      requestedDir || diagramLayout.layoutDirection || 'HORIZONTAL';
 
-    // 1. Build forward adjacency graph to compute clean topological layers
+    // 1. Build forward adjacency graph for clean topological layering
     const outgoing: number[][] = Array.from({ length: n }, () => []);
     const incoming: number[][] = Array.from({ length: n }, () => []);
 
@@ -788,11 +944,15 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
     const layerOf = new Array<number>(n).fill(-1);
     layerOf[0] = 0;
     const bfsQueue: number[] = [0];
+    const bfsVisitOrder: number[] = [0];
     const seenEdgeCount = new Array<number>(n).fill(0);
     while (bfsQueue.length > 0) {
       const u = bfsQueue.shift()!;
       for (const v of outgoing[u]) {
         const candidateLayer = Math.min(n - 1, layerOf[u] + 1);
+        if (layerOf[v] === -1) {
+          bfsVisitOrder.push(v);
+        }
         if (layerOf[v] === -1 || (candidateLayer > layerOf[v] && seenEdgeCount[v] < n)) {
           layerOf[v] = candidateLayer;
           seenEdgeCount[v] += 1;
@@ -808,7 +968,6 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
       else disconnectedIndices.push(i);
     }
 
-    // Group connected steps into ordered layers and minimize crossings via parent order
     const maxLayer = connectedIndices.reduce((m, i) => Math.max(m, layerOf[i]), 0);
     const layers: number[][] = Array.from({ length: maxLayer + 1 }, () => []);
     for (const i of connectedIndices) {
@@ -832,37 +991,123 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
       });
     });
 
-    // 3. Spacious non-overlapping coordinates (248 card + 64 gap + 72 diamond = 384 -> 540 stride leaves 156px clean gutter!)
-    const COL_STRIDE = 540;
-    const ROW_STRIDE = 280;
-    const BASE_X = 240;
-    const CENTER_Y = 260;
-
     const computedPositions = new Array<{ x: number; y: number }>(n);
-    let maxConnectedY = CENTER_Y + 152;
-    let minConnectedY = CENTER_Y;
+    let nextStartPos: { x: number; y: number };
+    let nextEndApprovedPos: { x: number; y: number };
+    let nextEndRejectedPos: { x: number; y: number };
+    let nextCreatorPos: { x: number; y: number };
 
-    layers.forEach((nodesInLayer, lIdx) => {
-      const count = nodesInLayer.length;
-      const layerHeight = Math.max(0, count - 1) * ROW_STRIDE;
-      const startY = Math.max(100, Math.round(CENTER_Y - layerHeight / 2));
-      nodesInLayer.forEach((nodeIdx, rIdx) => {
-        const x = BASE_X + lIdx * COL_STRIDE;
-        const y = startY + rIdx * ROW_STRIDE;
+    if (layoutDir === 'VERTICAL') {
+      // Top-to-bottom layered tree with generous horizontal + vertical open corridors
+      const COL_STRIDE = 520;
+      const ROW_STRIDE = 340;
+      const maxLayerCount = layers.reduce((m, l) => Math.max(m, l.length), 1);
+      const BASE_X = 360; // Keep x=40..320 completely open for Creator return & loopback channels
+      const axisCenterX = BASE_X + Math.round(((maxLayerCount - 1) * COL_STRIDE) / 2);
+      const BASE_Y = 220;
+
+      let maxConnectedY = BASE_Y + 152;
+      layers.forEach((nodesInLayer, lIdx) => {
+        const count = nodesInLayer.length;
+        const rowSpan = Math.max(0, count - 1) * COL_STRIDE;
+        const rowStartX = Math.max(BASE_X, Math.round(axisCenterX - rowSpan / 2));
+        nodesInLayer.forEach((nodeIdx, cIdx) => {
+          const x = rowStartX + cIdx * COL_STRIDE;
+          const y = BASE_Y + lIdx * ROW_STRIDE;
+          computedPositions[nodeIdx] = { x, y };
+          maxConnectedY = Math.max(maxConnectedY, y + 152);
+        });
+      });
+
+      const endY = maxConnectedY + 160;
+      const stagingY = endY + 220;
+      disconnectedIndices.forEach((nodeIdx, dIdx) => {
+        computedPositions[nodeIdx] = {
+          x: BASE_X + (dIdx % Math.max(2, maxLayerCount)) * COL_STRIDE,
+          y: stagingY + Math.floor(dIdx / Math.max(2, maxLayerCount)) * ROW_STRIDE,
+        };
+      });
+
+      const step0 = computedPositions[0] || { x: BASE_X, y: BASE_Y };
+      nextStartPos = { x: step0.x + Math.round((248 - 74) / 2), y: 50 };
+      nextCreatorPos = { x: 60, y: BASE_Y + 60 };
+      nextEndApprovedPos = { x: Math.max(BASE_X, axisCenterX - 180), y: endY };
+      nextEndRejectedPos = { x: axisCenterX + 180, y: endY };
+    } else if (layoutDir === 'GRID') {
+      // Square grid with wide orthogonal streets around every node
+      const COL_STRIDE = 560;
+      const ROW_STRIDE = 340;
+      const BASE_X = 320;
+      const BASE_Y = 180;
+      const cols = Math.max(2, Math.ceil(Math.sqrt(Math.max(1, connectedIndices.length))));
+
+      let maxConnectedY = BASE_Y + 152;
+      bfsVisitOrder.forEach((nodeIdx, seqIdx) => {
+        const row = Math.floor(seqIdx / cols);
+        const col = seqIdx % cols;
+        const x = BASE_X + col * COL_STRIDE;
+        const y = BASE_Y + row * ROW_STRIDE;
         computedPositions[nodeIdx] = { x, y };
-        minConnectedY = Math.min(minConnectedY, y);
         maxConnectedY = Math.max(maxConnectedY, y + 152);
       });
-    });
 
-    // Arrange any unwired/disconnected steps in a clean separate staging row below so zero overlap happens
-    let maxAllY = maxConnectedY;
-    const stagingY = Math.max(CENTER_Y + 280, maxConnectedY + 140);
-    disconnectedIndices.forEach((nodeIdx, dIdx) => {
-      const x = BASE_X + dIdx * COL_STRIDE;
-      computedPositions[nodeIdx] = { x, y: stagingY };
-      maxAllY = Math.max(maxAllY, stagingY + 152);
-    });
+      const stagingStartY = maxConnectedY + 200;
+      disconnectedIndices.forEach((nodeIdx, dIdx) => {
+        const row = Math.floor(dIdx / cols);
+        const col = dIdx % cols;
+        computedPositions[nodeIdx] = {
+          x: BASE_X + col * COL_STRIDE,
+          y: stagingStartY + row * ROW_STRIDE,
+        };
+      });
+
+      const rightTerminalX = BASE_X + cols * COL_STRIDE + 40;
+      const step0 = computedPositions[0] || { x: BASE_X, y: BASE_Y };
+      nextStartPos = { x: 80, y: step0.y + Math.round((152 - 74) / 2) };
+      nextCreatorPos = { x: 60, y: BASE_Y + 260 };
+      nextEndApprovedPos = { x: rightTerminalX, y: BASE_Y + 20 };
+      nextEndRejectedPos = { x: rightTerminalX, y: BASE_Y + 280 };
+    } else {
+      // HORIZONTAL (عرضی): spacious layers left-to-right with open streets & outer bypass lanes
+      const COL_STRIDE = 620;
+      const ROW_STRIDE = 340;
+      const BASE_X = 280;
+      const CENTER_Y = 300;
+
+      let maxConnectedY = CENTER_Y + 152;
+      let minConnectedY = CENTER_Y;
+
+      layers.forEach((nodesInLayer, lIdx) => {
+        const count = nodesInLayer.length;
+        const layerHeight = Math.max(0, count - 1) * ROW_STRIDE;
+        const startY = Math.max(120, Math.round(CENTER_Y - layerHeight / 2));
+        nodesInLayer.forEach((nodeIdx, rIdx) => {
+          const x = BASE_X + lIdx * COL_STRIDE;
+          const y = startY + rIdx * ROW_STRIDE;
+          computedPositions[nodeIdx] = { x, y };
+          minConnectedY = Math.min(minConnectedY, y);
+          maxConnectedY = Math.max(maxConnectedY, y + 152);
+        });
+      });
+
+      let maxAllY = maxConnectedY;
+      const stagingY = Math.max(CENTER_Y + 320, maxConnectedY + 180);
+      disconnectedIndices.forEach((nodeIdx, dIdx) => {
+        const x = BASE_X + dIdx * COL_STRIDE;
+        computedPositions[nodeIdx] = { x, y: stagingY };
+        maxAllY = Math.max(maxAllY, stagingY + 152);
+      });
+
+      const step0Y = computedPositions[0]?.y ?? CENTER_Y;
+      const endX = BASE_X + (maxLayer + 1) * COL_STRIDE;
+      const approvedY = Math.max(120, minConnectedY + 20);
+      const rejectedY = Math.max(approvedY + 260, CENTER_Y + 180);
+
+      nextStartPos = { x: 70, y: step0Y + Math.round((152 - 74) / 2) };
+      nextEndApprovedPos = { x: endX, y: approvedY };
+      nextEndRejectedPos = { x: endX, y: rejectedY };
+      nextCreatorPos = { x: BASE_X, y: maxAllY + 150 };
+    }
 
     setSteps((prev) =>
       prev.map((st, idx) => {
@@ -878,17 +1123,13 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
       })
     );
 
-    const step0Y = computedPositions[0]?.y ?? CENTER_Y;
-    const endX = BASE_X + (maxLayer + 1) * COL_STRIDE - 40;
-    const approvedY = Math.max(110, minConnectedY + 18);
-    const rejectedY = Math.max(approvedY + 240, CENTER_Y + 160);
-
     setDiagramLayout((prev) => ({
       ...getDefaultDiagramLayout(steps.length),
-      startPos: { x: 60, y: step0Y + Math.round((152 - 74) / 2) },
-      endApprovedPos: { x: endX, y: approvedY },
-      endRejectedPos: { x: endX, y: rejectedY },
-      creatorPos: { x: BASE_X, y: maxAllY + 120 },
+      layoutDirection: layoutDir,
+      startPos: nextStartPos,
+      endApprovedPos: nextEndApprovedPos,
+      endRejectedPos: nextEndRejectedPos,
+      creatorPos: nextCreatorPos,
       startTrigger: prev.startTrigger || { event: 'PROJECT_CREATED' },
       connectorStyle: prev.connectorStyle || 'ORTHOGONAL',
       snapToGrid: prev.snapToGrid !== false,
@@ -2596,6 +2837,8 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                       );
                     }}
                     onAutoLayout={handleAutoLayoutBpmn}
+                    onDisconnectBranch={handleDisconnectBpmnBranch}
+                    onReorderStartStep={handleReorderStartStep}
                     getPositionTitle={(pid, structId) => getPositionDetails(pid, structId).title}
                     getStructureTitle={getStructureTitle}
                     getStepAssigneeCount={(st) =>
