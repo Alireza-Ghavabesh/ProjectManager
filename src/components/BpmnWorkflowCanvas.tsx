@@ -686,13 +686,19 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
     | { kind: 'end_approved' }
     | { kind: 'end_rejected' };
 
-  const resolveOutgoingTargets = useCallback((idx: number) => {
+  const resolveOutgoingTargets = useCallback((idx: number): {
+    approveTarget: ResolvedTarget | null;
+    revisionTarget: ResolvedTarget | null;
+    rejectTarget: ResolvedTarget | null;
+  } => {
     const step = steps[idx];
     const cfg = step?.config || {};
     const stepOrder = idx + 1;
 
-    let approveTarget: ResolvedTarget;
-    if (cfg.approveTarget === 'END_APPROVED') {
+    let approveTarget: ResolvedTarget | null;
+    if (cfg.approveTarget === 'NONE') {
+      approveTarget = null;
+    } else if (cfg.approveTarget === 'END_APPROVED') {
       approveTarget = { kind: 'end_approved' };
     } else if (
       cfg.approveTarget === 'CUSTOM_STEP' &&
@@ -723,10 +729,12 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
       approveTarget = { kind: 'end_approved' };
     }
 
-    const revRule = cfg.onRevisionAction || cfg.onRejectAction || 'RETURN_PREV';
+    const revRule = cfg.onRevisionAction || (cfg.onRejectAction === 'NONE' ? 'NONE' : cfg.onRejectAction) || 'RETURN_PREV';
     const revStepOrd = cfg.onRevisionStepOrder ?? cfg.onRejectStepOrder;
-    let revisionTarget: ResolvedTarget;
-    if (revRule === 'REJECT_PROJECT') {
+    let revisionTarget: ResolvedTarget | null;
+    if (revRule === 'NONE') {
+      revisionTarget = null;
+    } else if (revRule === 'REJECT_PROJECT') {
       revisionTarget = { kind: 'end_rejected' };
     } else if (revRule === 'RETURN_CREATOR') {
       revisionTarget = { kind: 'creator' };
@@ -741,13 +749,17 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
     const rejectRule =
       cfg.onRevisionAction !== undefined
         ? cfg.onRejectAction || 'REJECT_PROJECT'
+        : cfg.onRejectAction === 'NONE'
+        ? 'NONE'
         : cfg.onRejectAction === 'RETURN_CREATOR' ||
           cfg.onRejectAction === 'RETURN_STEP_1' ||
           cfg.onRejectAction === 'CUSTOM_STEP'
         ? cfg.onRejectAction
         : 'REJECT_PROJECT';
-    let rejectTarget: ResolvedTarget;
-    if (rejectRule === 'RETURN_CREATOR') {
+    let rejectTarget: ResolvedTarget | null;
+    if (rejectRule === 'NONE') {
+      rejectTarget = null;
+    } else if (rejectRule === 'RETURN_CREATOR') {
       rejectTarget = { kind: 'creator' };
     } else if (rejectRule === 'RETURN_STEP_1') {
       rejectTarget = { kind: 'step', idx: 0 };
@@ -1142,7 +1154,7 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
       const rejMode = getEffectiveBranchMode(cfg.rejectMode, cfg.approvalMode, 'reject');
       const targetSel: BpmnSelection = hasGw ? { kind: 'gateway', idx } : { kind: 'step', idx };
 
-      if (allowed.includes('APPROVE')) {
+      if (allowed.includes('APPROVE') && approveTarget !== null) {
         if (cfg.approveTarget === 'CONDITIONAL_RULES') {
           const rules = Array.isArray(cfg.fieldRoutingRules) ? cfg.fieldRoutingRules : [];
           let addedCondEdge = false;
@@ -1265,7 +1277,7 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
         }
       }
 
-      if (allowed.includes('REVISION')) {
+      if (allowed.includes('REVISION') && revisionTarget !== null) {
         const from = getPortOrigin(idx, 'revision');
         const to = getTargetAnchor(from, revisionTarget);
         const isBack =
@@ -1305,7 +1317,7 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
         });
       }
 
-      if (allowed.includes('REJECT')) {
+      if (allowed.includes('REJECT') && rejectTarget !== null) {
         const from = getPortOrigin(idx, 'reject');
         const to = getTargetAnchor(from, rejectTarget);
         const isBack =
@@ -1563,11 +1575,11 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
           <button
             type="button"
             onClick={onAutoLayout}
-            className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition"
-            title="مرتب‌سازی خودکار گره‌ها و دروازه‌های تصمیم‌گیری"
+            className="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer transition shadow-2xs"
+            title="مرتب‌سازی خودکار و تمیز گره‌ها و مسیرها بدون تداخل"
           >
             <LayoutGrid className="w-3.5 h-3.5 text-indigo-600" />
-            <span>چیدمان خودکار Visio</span>
+            <span>مرتب‌سازی خودکار گردش</span>
           </button>
         </div>
 
@@ -2807,7 +2819,13 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                             st.config.approveTarget !== 'DYNAMIC_PICKER' &&
                             st.config.approveTarget !== 'CONDITIONAL_RULES' &&
                             !st.config.allowDynamicTargetOverride && (
-                              <span>{hasGw ? 'متصل به دروازه لوزی' : 'خروجی مستقیم'}</span>
+                              <span>
+                                {st.config.approveTarget === 'NONE'
+                                  ? 'بدون اتصال خروجی'
+                                  : hasGw
+                                  ? 'متصل به دروازه لوزی'
+                                  : 'خروجی مستقیم'}
+                              </span>
                             )}
                         </div>
 
@@ -2944,9 +2962,15 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                             className={`absolute w-5 h-5 rounded-full border-2 flex items-center justify-center cursor-crosshair transition shadow-xs ${
                               connecting?.fromIdx === idx && connecting.branch === 'approve'
                                 ? 'bg-emerald-600 border-white text-white scale-110'
+                                : st.config.approveTarget === 'NONE'
+                                ? 'bg-white border-dashed border-emerald-500 text-emerald-600 hover:bg-emerald-600 hover:text-white'
                                 : 'bg-white border-emerald-600 text-emerald-700 hover:bg-emerald-600 hover:text-white'
                             }`}
-                            title="اتصال مسیر تایید از لوزی شرط"
+                            title={
+                              st.config.approveTarget === 'NONE'
+                                ? 'مسیر تایید متصل نشده — کلیک کنید و روی مقصد بزنید'
+                                : 'اتصال مسیر تایید از لوزی شرط'
+                            }
                           >
                             <CheckCircle2 className="w-3 h-3" />
                           </button>
@@ -2965,9 +2989,15 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                             className={`absolute w-5 h-5 rounded-full border-2 flex items-center justify-center cursor-crosshair transition shadow-xs ${
                               connecting?.fromIdx === idx && connecting.branch === 'revision'
                                 ? 'bg-amber-600 border-white text-white scale-110'
+                                : st.config.onRevisionAction === 'NONE'
+                                ? 'bg-white border-dashed border-amber-400 text-amber-500 hover:bg-amber-500 hover:text-white'
                                 : 'bg-white border-amber-500 text-amber-700 hover:bg-amber-500 hover:text-white'
                             }`}
-                            title="اتصال مسیر اصلاح از لوزی شرط"
+                            title={
+                              st.config.onRevisionAction === 'NONE'
+                                ? 'مسیر اصلاح متصل نشده — کلیک کنید و روی مقصد بزنید'
+                                : 'اتصال مسیر اصلاح از لوزی شرط'
+                            }
                           >
                             <AlertTriangle className="w-3 h-3" />
                           </button>
@@ -2986,9 +3016,15 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                             className={`absolute w-5 h-5 rounded-full border-2 flex items-center justify-center cursor-crosshair transition shadow-xs ${
                               connecting?.fromIdx === idx && connecting.branch === 'reject'
                                 ? 'bg-rose-600 border-white text-white scale-110'
+                                : st.config.onRejectAction === 'NONE'
+                                ? 'bg-white border-dashed border-rose-400 text-rose-500 hover:bg-rose-600 hover:text-white'
                                 : 'bg-white border-rose-600 text-rose-700 hover:bg-rose-600 hover:text-white'
                             }`}
-                            title="اتصال مسیر رد از لوزی شرط"
+                            title={
+                              st.config.onRejectAction === 'NONE'
+                                ? 'مسیر رد متصل نشده — کلیک کنید و روی مقصد بزنید'
+                                : 'اتصال مسیر رد از لوزی شرط'
+                            }
                           >
                             <XCircle className="w-3 h-3" />
                           </button>

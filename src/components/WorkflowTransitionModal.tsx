@@ -247,6 +247,7 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
     targetKind:
       currentStep?.config?.dynamicRouting?.targetScope === 'WORKFLOW_STEPS' ? 'STEP' : 'POSITIONS',
     positionRefs: [],
+    positionUserSelections: {},
     stepOrder: nextStep?.stepOrder || steps[0]?.stepOrder || 1,
     userIds: [],
     taskTitle: '',
@@ -265,6 +266,7 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
       targetKind:
         currentStep?.config?.dynamicRouting?.targetScope === 'WORKFLOW_STEPS' ? 'STEP' : 'POSITIONS',
       positionRefs: [],
+      positionUserSelections: {},
       stepOrder: nextStep?.stepOrder || steps[0]?.stepOrder || 1,
       userIds: [],
       taskTitle: '',
@@ -508,6 +510,24 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
     setLoading(true);
     setError('');
 
+    // Compute whole-position refs vs position-scoped member user IDs
+    const wholePositionRefs: Array<{ positionId: string; structureId?: string | null }> = [];
+    const scopedPosUserIds: string[] = [];
+    if (dynamicDraft.targetKind === 'POSITIONS') {
+      const memberMap = dynamicDraft.positionUserSelections || {};
+      for (const ref of dynamicDraft.positionRefs) {
+        const key = `${ref.structureId || ''}::${ref.positionId}`;
+        const picked = Array.isArray(memberMap[key]) ? memberMap[key] : [];
+        if (picked.length > 0) {
+          for (const uid of picked) {
+            if (!scopedPosUserIds.includes(uid)) scopedPosUserIds.push(uid);
+          }
+        } else {
+          wholePositionRefs.push(ref);
+        }
+      }
+    }
+
     try {
       await api.transitionWorkflow(project.id, {
         action,
@@ -518,8 +538,17 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
               targetKind: dynamicDraft.targetKind,
               stepOrder: dynamicDraft.targetKind === 'STEP' ? dynamicDraft.stepOrder : undefined,
               positionRefs:
-                dynamicDraft.targetKind === 'POSITIONS' ? dynamicDraft.positionRefs : undefined,
-              userIds: dynamicDraft.targetKind === 'USERS' ? dynamicDraft.userIds : undefined,
+                dynamicDraft.targetKind === 'POSITIONS' ? wholePositionRefs : undefined,
+              sourcePositionRefs:
+                dynamicDraft.targetKind === 'POSITIONS' && scopedPosUserIds.length > 0
+                  ? dynamicDraft.positionRefs
+                  : undefined,
+              userIds:
+                dynamicDraft.targetKind === 'USERS'
+                  ? dynamicDraft.userIds
+                  : dynamicDraft.targetKind === 'POSITIONS' && scopedPosUserIds.length > 0
+                  ? scopedPosUserIds
+                  : undefined,
               taskTitle: dynamicDraft.taskTitle.trim() || undefined,
               customNote: dynamicDraft.customNote.trim() || undefined,
               priority: dynamicDraft.priority,

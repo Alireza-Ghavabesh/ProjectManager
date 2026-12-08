@@ -338,6 +338,7 @@ export interface RuntimeRoutingOverride {
   afterAction?: 'NEXT_STEP' | 'RETURN_TO_SENDER_STEP' | 'DYNAMIC_CHAIN' | 'END_APPROVED' | 'CUSTOM_STEP';
   continuationStepOrder?: number | null;
   returnToStepOrder?: number | null;
+  sourcePositionRefs?: Array<{ positionId: string; structureId?: string | null }>;
   matchedRuleLabel?: string | null;
   assignedByUserId?: string | null;
   assignedByName?: string | null;
@@ -367,7 +368,7 @@ export interface WorkflowStepConfig {
   revisionMode?: 'FOLLOW_APPROVAL' | 'MAJORITY' | 'ALL' | 'SINGLE';
   rejectMode?: 'FOLLOW_APPROVAL' | 'MAJORITY' | 'ALL' | 'SINGLE';
   tieBreaker?: 'REVISION' | 'REJECT' | 'APPROVE';
-  approveTarget?: 'NEXT_STEP' | 'END_APPROVED' | 'CUSTOM_STEP' | 'DYNAMIC_PICKER' | 'CONDITIONAL_RULES';
+  approveTarget?: 'NEXT_STEP' | 'END_APPROVED' | 'CUSTOM_STEP' | 'DYNAMIC_PICKER' | 'CONDITIONAL_RULES' | 'NONE';
   onApproveStepOrder?: number;
   dynamicRouting?: WorkflowDynamicRoutingConfig;
   allowDynamicTargetOverride?: boolean;
@@ -377,9 +378,9 @@ export interface WorkflowStepConfig {
   conditionalFallbackPositionRefs?: Array<{ positionId: string; structureId?: string | null }>;
   conditionalFallbackAfterAction?: 'NEXT_STEP' | 'RETURN_TO_SENDER_STEP' | 'DYNAMIC_CHAIN' | 'END_APPROVED';
   autoRouteOnEnter?: boolean;
-  onRevisionAction?: 'RETURN_PREV' | 'RETURN_CREATOR' | 'RETURN_STEP_1' | 'REJECT_PROJECT' | 'CUSTOM_STEP';
+  onRevisionAction?: 'RETURN_PREV' | 'RETURN_CREATOR' | 'RETURN_STEP_1' | 'REJECT_PROJECT' | 'CUSTOM_STEP' | 'NONE';
   onRevisionStepOrder?: number;
-  onRejectAction?: 'RETURN_PREV' | 'RETURN_CREATOR' | 'RETURN_STEP_1' | 'REJECT_PROJECT' | 'CUSTOM_STEP';
+  onRejectAction?: 'RETURN_PREV' | 'RETURN_CREATOR' | 'RETURN_STEP_1' | 'REJECT_PROJECT' | 'CUSTOM_STEP' | 'NONE';
   onRejectStepOrder?: number;
   conditionLabel?: string;
   customActionLabel?: string;

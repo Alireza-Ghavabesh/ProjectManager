@@ -443,7 +443,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
           showVotesInStatusHistory: true,
           removeFromCartableAfterVote: false,
           returnCreatorTaskTitle: 'نیاز به اصلاح',
-          hasGateway: true,
+          hasGateway: false,
           gatewayTitle: 'تصمیم مرحله ۱',
           gatewayPos: getDefaultGatewayPosition(pos0),
           approveBehavior: 'ROUTE',
@@ -454,9 +454,9 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
           revisionMode: 'SINGLE',
           rejectMode: 'SINGLE',
           tieBreaker: 'REVISION',
-          approveTarget: 'NEXT_STEP',
-          onRevisionAction: 'RETURN_PREV',
-          onRejectAction: 'REJECT_PROJECT',
+          approveTarget: 'NONE',
+          onRevisionAction: 'NONE',
+          onRejectAction: 'NONE',
           nodePosition: pos0,
         },
       },
@@ -620,7 +620,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
           showVotesInStatusHistory: true,
           removeFromCartableAfterVote: false,
           returnCreatorTaskTitle: 'نیاز به اصلاح',
-          hasGateway: !isCreator,
+          hasGateway: false,
           gatewayTitle: isCreator ? '' : `تصمیم گام ${steps.length + 1}`,
           gatewayPos: getDefaultGatewayPosition(nodePos),
           approveBehavior: 'ROUTE',
@@ -631,9 +631,9 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
           revisionMode: 'SINGLE',
           rejectMode: 'SINGLE',
           tieBreaker: 'REVISION',
-          approveTarget: 'NEXT_STEP',
-          onRevisionAction: 'RETURN_PREV',
-          onRejectAction: 'REJECT_PROJECT',
+          approveTarget: 'NONE',
+          onRevisionAction: 'NONE',
+          onRejectAction: 'NONE',
           nodePosition: nodePos,
           allowAttachmentUploadInStep: true,
         };
@@ -747,9 +747,126 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
   };
 
   const handleAutoLayoutBpmn = () => {
+    const n = steps.length;
+    if (n === 0) return;
+
+    // 1. Build forward adjacency graph to compute clean topological layers
+    const outgoing: number[][] = Array.from({ length: n }, () => []);
+    const incoming: number[][] = Array.from({ length: n }, () => []);
+
+    const addEdge = (from: number, to: number) => {
+      if (to >= 0 && to < n && to !== from && !outgoing[from].includes(to)) {
+        outgoing[from].push(to);
+        incoming[to].push(from);
+      }
+    };
+
+    steps.forEach((st, idx) => {
+      const cfg = st.config || {};
+      if (cfg.approveTarget === 'NONE') return;
+      if (cfg.approveTarget === 'CUSTOM_STEP' && cfg.onApproveStepOrder) {
+        addEdge(idx, cfg.onApproveStepOrder - 1);
+      } else if (cfg.approveTarget === 'CONDITIONAL_RULES') {
+        const rules = Array.isArray(cfg.fieldRoutingRules) ? cfg.fieldRoutingRules : [];
+        rules.forEach((r) => {
+          if (r.enabled !== false && r.targetKind === 'STEP' && r.targetStepOrder) {
+            addEdge(idx, r.targetStepOrder - 1);
+          }
+        });
+        const fb = cfg.conditionalFallbackTarget || 'NEXT_STEP';
+        if (fb === 'CUSTOM_STEP' && cfg.conditionalFallbackStepOrder) {
+          addEdge(idx, cfg.conditionalFallbackStepOrder - 1);
+        } else if (fb === 'NEXT_STEP' && idx + 1 < n) {
+          addEdge(idx, idx + 1);
+        }
+      } else if (cfg.approveTarget !== 'END_APPROVED' && cfg.approveTarget !== 'DYNAMIC_PICKER') {
+        if (idx + 1 < n) addEdge(idx, idx + 1);
+      }
+    });
+
+    // 2. BFS / longest-path layer assignment from step 0 (cycle-safe)
+    const layerOf = new Array<number>(n).fill(-1);
+    layerOf[0] = 0;
+    const bfsQueue: number[] = [0];
+    const seenEdgeCount = new Array<number>(n).fill(0);
+    while (bfsQueue.length > 0) {
+      const u = bfsQueue.shift()!;
+      for (const v of outgoing[u]) {
+        const candidateLayer = Math.min(n - 1, layerOf[u] + 1);
+        if (layerOf[v] === -1 || (candidateLayer > layerOf[v] && seenEdgeCount[v] < n)) {
+          layerOf[v] = candidateLayer;
+          seenEdgeCount[v] += 1;
+          bfsQueue.push(v);
+        }
+      }
+    }
+
+    const connectedIndices: number[] = [];
+    const disconnectedIndices: number[] = [];
+    for (let i = 0; i < n; i++) {
+      if (layerOf[i] >= 0) connectedIndices.push(i);
+      else disconnectedIndices.push(i);
+    }
+
+    // Group connected steps into ordered layers and minimize crossings via parent order
+    const maxLayer = connectedIndices.reduce((m, i) => Math.max(m, layerOf[i]), 0);
+    const layers: number[][] = Array.from({ length: maxLayer + 1 }, () => []);
+    for (const i of connectedIndices) {
+      layers[layerOf[i]].push(i);
+    }
+
+    const rowIndexOf = new Array<number>(n).fill(0);
+    layers.forEach((nodesInLayer, lIdx) => {
+      if (lIdx > 0) {
+        nodesInLayer.sort((a, b) => {
+          const avgParent = (idx: number) => {
+            const parents = incoming[idx].filter((p) => layerOf[p] < lIdx);
+            if (parents.length === 0) return idx;
+            return parents.reduce((s, p) => s + rowIndexOf[p], 0) / parents.length;
+          };
+          return avgParent(a) - avgParent(b) || a - b;
+        });
+      }
+      nodesInLayer.forEach((nodeIdx, rIdx) => {
+        rowIndexOf[nodeIdx] = rIdx;
+      });
+    });
+
+    // 3. Spacious non-overlapping coordinates (248 card + 64 gap + 72 diamond = 384 -> 540 stride leaves 156px clean gutter!)
+    const COL_STRIDE = 540;
+    const ROW_STRIDE = 280;
+    const BASE_X = 240;
+    const CENTER_Y = 260;
+
+    const computedPositions = new Array<{ x: number; y: number }>(n);
+    let maxConnectedY = CENTER_Y + 152;
+    let minConnectedY = CENTER_Y;
+
+    layers.forEach((nodesInLayer, lIdx) => {
+      const count = nodesInLayer.length;
+      const layerHeight = Math.max(0, count - 1) * ROW_STRIDE;
+      const startY = Math.max(100, Math.round(CENTER_Y - layerHeight / 2));
+      nodesInLayer.forEach((nodeIdx, rIdx) => {
+        const x = BASE_X + lIdx * COL_STRIDE;
+        const y = startY + rIdx * ROW_STRIDE;
+        computedPositions[nodeIdx] = { x, y };
+        minConnectedY = Math.min(minConnectedY, y);
+        maxConnectedY = Math.max(maxConnectedY, y + 152);
+      });
+    });
+
+    // Arrange any unwired/disconnected steps in a clean separate staging row below so zero overlap happens
+    let maxAllY = maxConnectedY;
+    const stagingY = Math.max(CENTER_Y + 280, maxConnectedY + 140);
+    disconnectedIndices.forEach((nodeIdx, dIdx) => {
+      const x = BASE_X + dIdx * COL_STRIDE;
+      computedPositions[nodeIdx] = { x, y: stagingY };
+      maxAllY = Math.max(maxAllY, stagingY + 152);
+    });
+
     setSteps((prev) =>
       prev.map((st, idx) => {
-        const np = getDefaultNodePosition(idx);
+        const np = computedPositions[idx] || getDefaultNodePosition(idx);
         return {
           ...st,
           config: {
@@ -760,15 +877,25 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
         };
       })
     );
+
+    const step0Y = computedPositions[0]?.y ?? CENTER_Y;
+    const endX = BASE_X + (maxLayer + 1) * COL_STRIDE - 40;
+    const approvedY = Math.max(110, minConnectedY + 18);
+    const rejectedY = Math.max(approvedY + 240, CENTER_Y + 160);
+
     setDiagramLayout((prev) => ({
       ...getDefaultDiagramLayout(steps.length),
+      startPos: { x: 60, y: step0Y + Math.round((152 - 74) / 2) },
+      endApprovedPos: { x: endX, y: approvedY },
+      endRejectedPos: { x: endX, y: rejectedY },
+      creatorPos: { x: BASE_X, y: maxAllY + 120 },
       startTrigger: prev.startTrigger || { event: 'PROJECT_CREATED' },
       connectorStyle: prev.connectorStyle || 'ORTHOGONAL',
       snapToGrid: prev.snapToGrid !== false,
       creatorLabel: prev.creatorLabel,
       endApprovedLabel: prev.endApprovedLabel,
       endRejectedLabel: prev.endRejectedLabel,
-      notifications: (prev.notifications || []).map((n) => ({ ...n, pos: undefined })),
+      notifications: (prev.notifications || []).map((nf) => ({ ...nf, pos: undefined })),
       edgeWaypoints: {},
     }));
   };
@@ -1015,8 +1142,92 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
       setError('گردش کار باید حداقل شامل یک مرحله سازمانی باشد.');
       return;
     }
+    const deletedOrder = index + 1;
+    const remapOrder = (ord?: number | null): number | null | undefined => {
+      if (ord === undefined || ord === null) return ord;
+      if (ord === deletedOrder) return null;
+      if (ord > deletedOrder) return ord - 1;
+      return ord;
+    };
+
     setSteps((prev) => {
-      const next = prev.filter((_, i) => i !== index);
+      const next = prev
+        .map((st, origIdx) => ({ st, origIdx }))
+        .filter(({ origIdx }) => origIdx !== index)
+        .map(({ st, origIdx }) => {
+          const oldOrder = origIdx + 1;
+          const cfg = { ...(st.config || {}) };
+
+          // Approve target: disconnect if it pointed to the deleted step; preserve shifted step orders
+          if (cfg.approveTarget === 'NEXT_STEP') {
+            if (oldOrder + 1 === deletedOrder) {
+              cfg.approveTarget = 'NONE';
+            }
+          } else if (cfg.approveTarget === 'CUSTOM_STEP') {
+            const remapped = remapOrder(cfg.onApproveStepOrder);
+            if (remapped === null || remapped === undefined) {
+              cfg.approveTarget = 'NONE';
+              cfg.onApproveStepOrder = undefined;
+            } else {
+              cfg.onApproveStepOrder = remapped;
+            }
+          } else if (cfg.approveTarget === 'CONDITIONAL_RULES') {
+            if (Array.isArray(cfg.fieldRoutingRules)) {
+              cfg.fieldRoutingRules = cfg.fieldRoutingRules.map((r) => {
+                if (r.targetKind === 'STEP') {
+                  const rem = remapOrder(r.targetStepOrder);
+                  return {
+                    ...r,
+                    targetStepOrder: rem === null ? undefined : rem,
+                  };
+                }
+                return r;
+              });
+            }
+            if (cfg.conditionalFallbackTarget === 'CUSTOM_STEP') {
+              const remFb = remapOrder(cfg.conditionalFallbackStepOrder);
+              if (remFb === null || remFb === undefined) {
+                cfg.conditionalFallbackTarget = 'NEXT_STEP';
+                cfg.conditionalFallbackStepOrder = undefined;
+              } else {
+                cfg.conditionalFallbackStepOrder = remFb;
+              }
+            }
+          }
+
+          // Revision target: disconnect if it pointed to the deleted step
+          if (cfg.onRevisionAction === 'RETURN_PREV' && oldOrder - 1 === deletedOrder) {
+            cfg.onRevisionAction = 'NONE';
+          } else if (cfg.onRevisionAction === 'RETURN_STEP_1' && deletedOrder === 1) {
+            cfg.onRevisionAction = 'NONE';
+          } else if (cfg.onRevisionAction === 'CUSTOM_STEP') {
+            const remRev = remapOrder(cfg.onRevisionStepOrder);
+            if (remRev === null || remRev === undefined) {
+              cfg.onRevisionAction = 'NONE';
+              cfg.onRevisionStepOrder = undefined;
+            } else {
+              cfg.onRevisionStepOrder = remRev;
+            }
+          }
+
+          // Reject target: disconnect if it pointed to the deleted step
+          if (cfg.onRejectAction === 'RETURN_PREV' && oldOrder - 1 === deletedOrder) {
+            cfg.onRejectAction = 'NONE';
+          } else if (cfg.onRejectAction === 'RETURN_STEP_1' && deletedOrder === 1) {
+            cfg.onRejectAction = 'NONE';
+          } else if (cfg.onRejectAction === 'CUSTOM_STEP') {
+            const remRej = remapOrder(cfg.onRejectStepOrder);
+            if (remRej === null || remRej === undefined) {
+              cfg.onRejectAction = 'NONE';
+              cfg.onRejectStepOrder = undefined;
+            } else {
+              cfg.onRejectStepOrder = remRej;
+            }
+          }
+
+          return { ...st, config: cfg };
+        });
+
       if (selectedStepIdx >= next.length) {
         setSelectedStepIdx(Math.max(0, next.length - 1));
       } else if (selectedStepIdx > index) {
@@ -1024,6 +1235,19 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
       }
       return next;
     });
+
+    setDiagramLayout((prev) => ({
+      ...prev,
+      edgeWaypoints: {},
+      notifications: (prev.notifications || []).map((nf) => {
+        if (!nf.sourceStepOrder) return nf;
+        if (nf.sourceStepOrder === deletedOrder) return { ...nf, sourceStepOrder: null };
+        if (nf.sourceStepOrder > deletedOrder) {
+          return { ...nf, sourceStepOrder: nf.sourceStepOrder - 1 };
+        }
+        return nf;
+      }),
+    }));
   };
 
   const reorderStep = (fromIdx: number, toSlotIdx: number) => {
@@ -1149,6 +1373,16 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
       return;
     }
 
+    const unwiredApprove = steps.find(
+      (s) =>
+        (!Array.isArray(s.config.allowedActions) || s.config.allowedActions.includes('APPROVE')) &&
+        s.config.approveTarget === 'NONE'
+    );
+    if (unwiredApprove) {
+      setError(`برای گام «${unwiredApprove.title}» هنوز مسیر خروجی تایید متصل نشده است؛ روی بوم از لوزی شرط یا دکمه «اتصال» آن را به مقصد دلخواه وصل کنید.`);
+      return;
+    }
+
     setLoading(true);
     setError('');
 
@@ -1171,6 +1405,14 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
             : distinctStructs.length === 1 && refs.every((r) => r.structureId === distinctStructs[0])
             ? distinctStructs[0]
             : null;
+          const baseAllowed = Array.isArray(s.config.allowedActions) && s.config.allowedActions.length > 0
+            ? s.config.allowedActions
+            : (['APPROVE', 'REVISION', 'REJECT'] as WorkflowActionKey[]);
+          const cleanedAllowed = baseAllowed.filter((act) => {
+            if (act === 'REVISION' && s.config.onRevisionAction === 'NONE') return false;
+            if (act === 'REJECT' && s.config.onRejectAction === 'NONE') return false;
+            return true;
+          });
           return {
             id: s.id,
             title: s.title,
@@ -1181,6 +1423,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
             description: s.description || '',
             config: {
               ...s.config,
+              allowedActions: cleanedAllowed.length > 0 ? cleanedAllowed : ['APPROVE'],
               positionRefs: isCreator ? undefined : refs,
               nodePosition: s.config.nodePosition || getDefaultNodePosition(idx),
             },
@@ -2331,7 +2574,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                               showVotesInStatusHistory: true,
                               removeFromCartableAfterVote: false,
                               returnCreatorTaskTitle: 'نیاز به اصلاح',
-                              hasGateway: mode !== 'CREATOR',
+                              hasGateway: false,
                               gatewayTitle: mode === 'CREATOR' ? '' : `تصمیم گام ${newIdx + 1}`,
                               gatewayPos: getDefaultGatewayPosition(nodePos),
                               approveBehavior: 'ROUTE',
@@ -2342,9 +2585,9 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                               revisionMode: 'SINGLE',
                               rejectMode: 'SINGLE',
                               tieBreaker: 'REVISION',
-                              approveTarget: 'NEXT_STEP',
-                              onRevisionAction: 'RETURN_PREV',
-                              onRejectAction: 'REJECT_PROJECT',
+                              approveTarget: 'NONE',
+                              onRevisionAction: 'NONE',
+                              onRejectAction: 'NONE',
                               nodePosition: nodePos,
                             },
                           },
@@ -2381,7 +2624,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                             showVotesInStatusHistory: true,
                             removeFromCartableAfterVote: false,
                             returnCreatorTaskTitle: 'نیاز به اصلاح',
-                            hasGateway: true,
+                            hasGateway: false,
                             gatewayTitle: `تصمیم ${posTitle}`,
                             gatewayPos: getDefaultGatewayPosition(pos),
                             approveBehavior: 'ROUTE',
@@ -2392,9 +2635,9 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                             revisionMode: 'SINGLE',
                             rejectMode: 'SINGLE',
                             tieBreaker: 'REVISION',
-                            approveTarget: 'NEXT_STEP',
-                            onRevisionAction: 'RETURN_PREV',
-                            onRejectAction: 'REJECT_PROJECT',
+                            approveTarget: 'NONE',
+                            onRevisionAction: 'NONE',
+                            onRejectAction: 'NONE',
                             nodePosition: pos,
                           },
                         })
@@ -3767,6 +4010,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                               }
                               className="w-full rounded-lg bg-white border border-emerald-300 px-2 py-1.5 text-[11px] font-semibold text-slate-800"
                             >
+                              <option value="NONE">متصل نشده (بدون مسیر خروجی)</option>
                               <option value="NEXT_STEP">مقصد: گام بعدی (یا پایان تایید)</option>
                               <option value="CUSTOM_STEP">مقصد: ارسال به گام دلخواه</option>
                               <option value="DYNAMIC_PICKER">مقصد: انتخاب پویا توسط کاربر در کارتابل (سمت / شخص / گام)</option>
@@ -3880,6 +4124,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                               }
                               className="w-full rounded-lg bg-white border border-amber-300 px-2 py-1.5 text-[11px] font-semibold text-slate-800"
                             >
+                              <option value="NONE">متصل نشده (بدون مسیر)</option>
                               <option value="RETURN_CREATOR">
                                 مقصد: کارتابل ثبت‌کننده اولیه پروژه
                               </option>
@@ -3975,6 +4220,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                               }
                               className="w-full rounded-lg bg-white border border-rose-300 px-2 py-1.5 text-[11px] font-semibold text-slate-800"
                             >
+                              <option value="NONE">متصل نشده (بدون مسیر)</option>
                               <option value="REJECT_PROJECT">مقصد: پایان با «رد اکثریت / مختومه»</option>
                               <option value="RETURN_CREATOR">
                                 مقصد: کارتابل ثبت‌کننده اولیه پروژه

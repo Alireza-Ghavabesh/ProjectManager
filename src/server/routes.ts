@@ -4135,6 +4135,7 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
       targetKind: 'STEP' | 'POSITIONS' | 'USERS' | 'CREATOR' | 'END_APPROVED';
       stepOrder?: number;
       positionRefs?: Array<{ positionId: string; structureId?: string | null }>;
+      sourcePositionRefs?: Array<{ positionId: string; structureId?: string | null }>;
       userIds?: string[];
       taskTitle?: string;
       customNote?: string;
@@ -4177,11 +4178,12 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
     }
 
     const cleanRefs = normalizeStepPositionRefs([], null, sel.positionRefs);
+    const cleanSourceRefs = normalizeStepPositionRefs([], null, sel.sourcePositionRefs);
     const cleanUserIds = Array.isArray(sel.userIds)
       ? Array.from(new Set(sel.userIds.filter((uid) => typeof uid === 'string' && uid.trim())))
       : [];
     if (sel.targetKind === 'POSITIONS' && cleanRefs.length === 0 && cleanUserIds.length === 0) {
-      return { error: 'حداقل یک سمت سازمانی مقصد را انتخاب کنید.' };
+      return { error: 'حداقل یک سمت سازمانی یا عضو سمت مقصد را انتخاب کنید.' };
     }
     if (sel.targetKind === 'USERS' && cleanUserIds.length === 0 && cleanRefs.length === 0) {
       return { error: 'حداقل یک کاربر مقصد را انتخاب کنید.' };
@@ -4205,6 +4207,7 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
       active: true,
       mode: rtMode,
       positionRefs: rtMode === 'CREATOR' ? [] : cleanRefs,
+      sourcePositionRefs: rtMode === 'CREATOR' ? [] : cleanSourceRefs,
       userIds: rtMode === 'CREATOR' ? [] : cleanUserIds,
       taskTitle: sel.taskTitle?.trim() || (rtMode === 'CREATOR' ? 'ارسال به ثبت‌کننده اولیه' : 'بررسی ارجاع پویا'),
       customNote: sel.customNote?.trim() || null,
@@ -4355,15 +4358,56 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
           dynCfg.allowedPositionRefs.length > 0
         ) {
           const pickedRefs = normalizeStepPositionRefs([], null, dynamicTarget.positionRefs);
-          const allAllowed = pickedRefs.every((pr) =>
+          const allAllowedRefs = pickedRefs.every((pr) =>
             dynCfg.allowedPositionRefs!.some(
               (ar: any) =>
                 ar.positionId === pr.positionId &&
                 (!ar.structureId || ar.structureId === pr.structureId)
             )
           );
-          if (!allAllowed) {
+          if (!allAllowedRefs) {
             return res.status(400).json({ error: 'سمت انتخاب‌شده خارج از فهرست سمت‌های مجاز این مرحله است.' });
+          }
+          // When picking specific user(s) from inside an allowed position, verify each user actually holds one of the allowed (positionId, structureId) slots
+          const pickedUids: string[] = Array.isArray(dynamicTarget.userIds) ? dynamicTarget.userIds : [];
+          if (pickedUids.length > 0) {
+            const allUsersInAllowed = pickedUids.every((uid) =>
+              structAssignments.some(
+                (sa) =>
+                  sa.userId === uid &&
+                  dynCfg.allowedPositionRefs!.some(
+                    (ar: any) =>
+                      ar.positionId === sa.positionId &&
+                      (!ar.structureId || ar.structureId === sa.structureId)
+                  )
+              )
+            );
+            if (!allUsersInAllowed) {
+              return res.status(400).json({ error: 'کاربر انتخاب‌شده عضو هیچ‌یک از سمت‌های مجاز این مرحله نیست.' });
+            }
+          }
+        } else if (
+          dynamicTarget.targetKind === 'POSITIONS' &&
+          Array.isArray(dynamicTarget.userIds) &&
+          dynamicTarget.userIds.length > 0 &&
+          Array.isArray(dynamicTarget.sourcePositionRefs) &&
+          dynamicTarget.sourcePositionRefs.length > 0
+        ) {
+          const srcRefs = normalizeStepPositionRefs([], null, dynamicTarget.sourcePositionRefs);
+          const pickedUids: string[] = dynamicTarget.userIds;
+          const allHoldSelectedPos = pickedUids.every((uid) =>
+            structAssignments.some(
+              (sa) =>
+                sa.userId === uid &&
+                srcRefs.some(
+                  (sr) =>
+                    sr.positionId === sa.positionId &&
+                    (!sr.structureId || sr.structureId === sa.structureId)
+                )
+            )
+          );
+          if (!allHoldSelectedPos) {
+            return res.status(400).json({ error: 'کاربر انتخاب‌شده عضو سمت سازمانی تعیین‌شده نیست.' });
           }
         }
       }
@@ -4448,6 +4492,9 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
       }
     } else {
       const approveTarget = currentConfig.approveTarget;
+      if (approveTarget === 'NONE') {
+        return res.status(400).json({ error: 'برای مسیر تایید این گام هنوز مقصد خروجی متصل نشده است.' });
+      }
       if (approveTarget === 'END_APPROVED') {
         newStatus = 'APPROVED';
         nextMajorityResult = 'APPROVED';
@@ -4531,6 +4578,9 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
     }
   } else if (resolvedOutcome === 'REVISION') {
     nextRuntimeRoutingJson = null;
+    if (currentConfig.onRevisionAction === 'NONE') {
+      return res.status(400).json({ error: 'برای مسیر درخواست اصلاح این گام هنوز مقصدی متصل نشده است.' });
+    }
     const revRule = currentConfig.onRevisionAction || currentConfig.onRejectAction || 'RETURN_PREV';
     const revStepOrder = currentConfig.onRevisionStepOrder ?? currentConfig.onRejectStepOrder;
     if (existingRuntimeRouting?.active && revRule === 'RETURN_PREV' && existingRuntimeRouting.returnToStepOrder) {
@@ -4596,6 +4646,9 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
   } else {
     // REJECT
     nextRuntimeRoutingJson = null;
+    if (currentConfig.onRejectAction === 'NONE') {
+      return res.status(400).json({ error: 'برای مسیر رد این گام هنوز مقصدی متصل نشده است.' });
+    }
     const rejectRule =
       currentConfig.onRevisionAction !== undefined
         ? currentConfig.onRejectAction || 'REJECT_PROJECT'

@@ -693,6 +693,7 @@ class ApiService {
         targetKind: 'STEP' | 'POSITIONS' | 'USERS' | 'CREATOR' | 'END_APPROVED';
         stepOrder?: number;
         positionRefs?: Array<{ positionId: string; structureId?: string | null }>;
+        sourcePositionRefs?: Array<{ positionId: string; structureId?: string | null }>;
         userIds?: string[];
         taskTitle?: string;
         customNote?: string;
