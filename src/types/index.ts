@@ -274,6 +274,76 @@ export interface Vote {
 
 export type WorkflowActionKey = 'APPROVE' | 'REVISION' | 'REJECT';
 
+export type WorkflowFieldConditionOperator =
+  | 'equals'
+  | 'not_equals'
+  | 'contains'
+  | 'not_contains'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'is_empty'
+  | 'is_not_empty'
+  | 'is_checked'
+  | 'is_unchecked';
+
+export interface WorkflowFieldCondition {
+  id: string;
+  fieldSource: 'FORM_FIELD' | 'DYNAMIC_FIELD' | 'BUILTIN';
+  formId?: string | null;
+  fieldKey: string;
+  fieldLabel?: string;
+  operator: WorkflowFieldConditionOperator;
+  value?: string;
+}
+
+export interface WorkflowFieldRoutingRule {
+  id: string;
+  label: string;
+  enabled?: boolean;
+  logic: 'AND' | 'OR';
+  conditions: WorkflowFieldCondition[];
+  targetKind: 'STEP' | 'POSITIONS' | 'USERS' | 'CREATOR' | 'END_APPROVED' | 'DYNAMIC_PICKER';
+  targetStepOrder?: number;
+  targetPositionRefs?: Array<{ positionId: string; structureId?: string | null }>;
+  targetUserIds?: string[];
+  afterAction?: 'NEXT_STEP' | 'RETURN_TO_SENDER_STEP' | 'DYNAMIC_CHAIN' | 'END_APPROVED' | 'CUSTOM_STEP';
+  continuationStepOrder?: number | null;
+  customTaskTitle?: string;
+}
+
+export interface WorkflowDynamicRoutingConfig {
+  targetScope: 'ALL_POSITIONS' | 'ALLOWED_POSITIONS' | 'WORKFLOW_STEPS' | 'BOTH_STEPS_AND_POSITIONS';
+  allowedPositionRefs?: Array<{ positionId: string; structureId?: string | null }>;
+  allowedStepOrders?: number[];
+  allowPickUsers?: boolean;
+  allowMultipleTargets?: boolean;
+  allowCreatorTarget?: boolean;
+  allowEndApproved?: boolean;
+  defaultAfterAction?: 'NEXT_STEP' | 'RETURN_TO_SENDER_STEP' | 'DYNAMIC_CHAIN' | 'END_APPROVED';
+  allowSenderChooseAfterAction?: boolean;
+  allowCustomTaskTitle?: boolean;
+  promptTitle?: string;
+}
+
+export interface RuntimeRoutingOverride {
+  active: boolean;
+  mode: 'POSITIONS' | 'USERS' | 'CREATOR' | 'HYBRID';
+  positionRefs?: Array<{ positionId: string; structureId?: string | null }>;
+  userIds?: string[];
+  taskTitle?: string | null;
+  customNote?: string | null;
+  priority?: 'NORMAL' | 'URGENT' | 'IMMEDIATE';
+  afterAction?: 'NEXT_STEP' | 'RETURN_TO_SENDER_STEP' | 'DYNAMIC_CHAIN' | 'END_APPROVED' | 'CUSTOM_STEP';
+  continuationStepOrder?: number | null;
+  returnToStepOrder?: number | null;
+  matchedRuleLabel?: string | null;
+  assignedByUserId?: string | null;
+  assignedByName?: string | null;
+  assignedAt?: string;
+}
+
 export interface WorkflowStepConfig {
   assigneeMode?: 'POSITIONS' | 'CREATOR';
   taskTitle?: string;
@@ -297,8 +367,16 @@ export interface WorkflowStepConfig {
   revisionMode?: 'FOLLOW_APPROVAL' | 'MAJORITY' | 'ALL' | 'SINGLE';
   rejectMode?: 'FOLLOW_APPROVAL' | 'MAJORITY' | 'ALL' | 'SINGLE';
   tieBreaker?: 'REVISION' | 'REJECT' | 'APPROVE';
-  approveTarget?: 'NEXT_STEP' | 'END_APPROVED' | 'CUSTOM_STEP';
+  approveTarget?: 'NEXT_STEP' | 'END_APPROVED' | 'CUSTOM_STEP' | 'DYNAMIC_PICKER' | 'CONDITIONAL_RULES';
   onApproveStepOrder?: number;
+  dynamicRouting?: WorkflowDynamicRoutingConfig;
+  allowDynamicTargetOverride?: boolean;
+  fieldRoutingRules?: WorkflowFieldRoutingRule[];
+  conditionalFallbackTarget?: 'NEXT_STEP' | 'CUSTOM_STEP' | 'END_APPROVED' | 'DYNAMIC_PICKER' | 'POSITIONS';
+  conditionalFallbackStepOrder?: number;
+  conditionalFallbackPositionRefs?: Array<{ positionId: string; structureId?: string | null }>;
+  conditionalFallbackAfterAction?: 'NEXT_STEP' | 'RETURN_TO_SENDER_STEP' | 'DYNAMIC_CHAIN' | 'END_APPROVED';
+  autoRouteOnEnter?: boolean;
   onRevisionAction?: 'RETURN_PREV' | 'RETURN_CREATOR' | 'RETURN_STEP_1' | 'REJECT_PROJECT' | 'CUSTOM_STEP';
   onRevisionStepOrder?: number;
   onRejectAction?: 'RETURN_PREV' | 'RETURN_CREATOR' | 'RETURN_STEP_1' | 'REJECT_PROJECT' | 'CUSTOM_STEP';
@@ -526,6 +604,7 @@ export interface WorkflowTrackingItem {
   currentPositionColor?: string;
   currentAssignees: WorkflowTrackingAssignee[];
   currentStepApprovalProgress?: WorkflowStepApprovalProgress | null;
+  runtimeRouting?: RuntimeRoutingOverride | null;
   creatorId?: string | null;
   creatorName?: string;
   creatorUsername?: string;
@@ -583,6 +662,7 @@ export interface Project {
   currentPositionColor?: string;
   currentAssignees?: WorkflowTrackingAssignee[];
   currentStepApprovalProgress?: WorkflowStepApprovalProgress | null;
+  runtimeRouting?: RuntimeRoutingOverride | null;
   workflowTrackingCode?: string;
   workflowParticipatedCount?: number;
   workflowTotalParticipants?: number;

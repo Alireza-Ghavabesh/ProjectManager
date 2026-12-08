@@ -701,6 +701,22 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
       cfg.onApproveStepOrder <= steps.length
     ) {
       approveTarget = { kind: 'step', idx: cfg.onApproveStepOrder - 1 };
+    } else if (cfg.approveTarget === 'CONDITIONAL_RULES') {
+      const fb = cfg.conditionalFallbackTarget || 'NEXT_STEP';
+      if (fb === 'END_APPROVED') {
+        approveTarget = { kind: 'end_approved' };
+      } else if (
+        fb === 'CUSTOM_STEP' &&
+        cfg.conditionalFallbackStepOrder &&
+        cfg.conditionalFallbackStepOrder >= 1 &&
+        cfg.conditionalFallbackStepOrder <= steps.length
+      ) {
+        approveTarget = { kind: 'step', idx: cfg.conditionalFallbackStepOrder - 1 };
+      } else if (idx < steps.length - 1) {
+        approveTarget = { kind: 'step', idx: idx + 1 };
+      } else {
+        approveTarget = { kind: 'end_approved' };
+      }
     } else if (idx < steps.length - 1) {
       approveTarget = { kind: 'step', idx: idx + 1 };
     } else {
@@ -1127,37 +1143,126 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
       const targetSel: BpmnSelection = hasGw ? { kind: 'gateway', idx } : { kind: 'step', idx };
 
       if (allowed.includes('APPROVE')) {
-        const from = getPortOrigin(idx, 'approve');
-        const to = getTargetAnchor(from, approveTarget);
-        const isBack = approveTarget.kind === 'step' && approveTarget.idx <= idx;
-        const appEdgeId = `edge-${idx}-approve`;
-        const appWps = edgeWaypointsMap[appEdgeId] || [];
-        const { path, midX, midY, points } = buildEdgePath(from, to, 'approve', isBack, appWps, idx);
-        const customLbl = cfg.actionLabels?.APPROVE?.trim();
-        const baseLbl = customLbl || (approveTarget.kind === 'end_approved' ? 'تایید نهایی' : 'تایید');
-        const waitSuffix = cfg.approveBehavior === 'RECORD_AND_WAIT' ? ' · ثبت و صبر' : '';
-        list.push({
-          id: appEdgeId,
-          fromIdx: idx,
-          selectTarget: targetSel,
-          branch: 'approve',
-          label:
-            cfg.assigneeMode === 'CREATOR' && !hasGw
-              ? baseLbl
-              : `${baseLbl} (${modeShortLabel(cfg.approvalMode)})${waitSuffix}`,
-          color: '#059669',
-          badgeBg: '#ecfdf5',
-          badgeBorder: '#a7f3d0',
-          badgeText: '#065f46',
-          markerId: 'arrow-approve',
-          path,
-          midX,
-          midY,
-          from,
-          to,
-          waypoints: appWps,
-          points,
-        });
+        if (cfg.approveTarget === 'CONDITIONAL_RULES') {
+          const rules = Array.isArray(cfg.fieldRoutingRules) ? cfg.fieldRoutingRules : [];
+          let addedCondEdge = false;
+          rules.forEach((rule, rIdx) => {
+            if (rule.enabled === false) return;
+            let ruleTarget: ResolvedTarget | null = null;
+            if (rule.targetKind === 'END_APPROVED') {
+              ruleTarget = { kind: 'end_approved' };
+            } else if (
+              rule.targetKind === 'STEP' &&
+              rule.targetStepOrder &&
+              rule.targetStepOrder >= 1 &&
+              rule.targetStepOrder <= steps.length
+            ) {
+              ruleTarget = { kind: 'step', idx: rule.targetStepOrder - 1 };
+            }
+            if (ruleTarget) {
+              addedCondEdge = true;
+              const from = getPortOrigin(idx, 'approve');
+              const to = getTargetAnchor(from, ruleTarget);
+              const isBack = ruleTarget.kind === 'step' && ruleTarget.idx <= idx;
+              const edgeId = `edge-${idx}-cond-${rIdx}`;
+              const wps = edgeWaypointsMap[edgeId] || [];
+              const { path, midX, midY, points } = buildEdgePath(from, to, 'approve', isBack, wps, idx + rIdx);
+              list.push({
+                id: edgeId,
+                fromIdx: idx,
+                selectTarget: targetSel,
+                branch: 'approve',
+                label: `شرط ${rIdx + 1}: ${rule.label || 'قانون فیلد'}`,
+                color: '#7c3aed',
+                badgeBg: '#f5f3ff',
+                badgeBorder: '#ddd6fe',
+                badgeText: '#5b21b6',
+                markerId: 'arrow-conditional',
+                path,
+                midX,
+                midY,
+                from,
+                to,
+                waypoints: wps,
+                points,
+                isDashed: true,
+              });
+            }
+          });
+
+          const from = getPortOrigin(idx, 'approve');
+          const to = getTargetAnchor(from, approveTarget);
+          const isBack = approveTarget.kind === 'step' && approveTarget.idx <= idx;
+          const appEdgeId = `edge-${idx}-approve`;
+          const appWps = edgeWaypointsMap[appEdgeId] || [];
+          const { path, midX, midY, points } = buildEdgePath(from, to, 'approve', isBack, appWps, idx);
+          const fbLabel =
+            cfg.conditionalFallbackTarget === 'DYNAMIC_PICKER'
+              ? 'پیش‌فرض شرط: انتخاب دستی'
+              : cfg.conditionalFallbackTarget === 'POSITIONS'
+              ? 'پیش‌فرض شرط: سمت اختصاصی'
+              : addedCondEdge
+              ? 'پیش‌فرض شروط'
+              : `شروط فیلد (${rules.length})`;
+          list.push({
+            id: appEdgeId,
+            fromIdx: idx,
+            selectTarget: targetSel,
+            branch: 'approve',
+            label: fbLabel,
+            color: '#7c3aed',
+            badgeBg: '#f5f3ff',
+            badgeBorder: '#ddd6fe',
+            badgeText: '#5b21b6',
+            markerId: 'arrow-conditional',
+            path,
+            midX,
+            midY,
+            from,
+            to,
+            waypoints: appWps,
+            points,
+            isDashed: true,
+          });
+        } else {
+          const from = getPortOrigin(idx, 'approve');
+          const to = getTargetAnchor(from, approveTarget);
+          const isBack = approveTarget.kind === 'step' && approveTarget.idx <= idx;
+          const appEdgeId = `edge-${idx}-approve`;
+          const appWps = edgeWaypointsMap[appEdgeId] || [];
+          const { path, midX, midY, points } = buildEdgePath(from, to, 'approve', isBack, appWps, idx);
+          const customLbl = cfg.actionLabels?.APPROVE?.trim();
+          const isDynamic = cfg.approveTarget === 'DYNAMIC_PICKER';
+          const baseLbl = isDynamic
+            ? 'انتخاب پویای سمت'
+            : customLbl || (approveTarget.kind === 'end_approved' ? 'تایید نهایی' : 'تایید');
+          const waitSuffix = cfg.approveBehavior === 'RECORD_AND_WAIT' ? ' · ثبت و صبر' : '';
+          list.push({
+            id: appEdgeId,
+            fromIdx: idx,
+            selectTarget: targetSel,
+            branch: 'approve',
+            label:
+              cfg.assigneeMode === 'CREATOR' && !hasGw
+                ? baseLbl
+                : isDynamic
+                ? `${baseLbl} (کارتابل)`
+                : `${baseLbl} (${modeShortLabel(cfg.approvalMode)})${waitSuffix}`,
+            color: isDynamic ? '#4f46e5' : '#059669',
+            badgeBg: isDynamic ? '#eef2ff' : '#ecfdf5',
+            badgeBorder: isDynamic ? '#c7d2fe' : '#a7f3d0',
+            badgeText: isDynamic ? '#3730a3' : '#065f46',
+            markerId: isDynamic ? 'arrow-start' : 'arrow-approve',
+            path,
+            midX,
+            midY,
+            from,
+            to,
+            waypoints: appWps,
+            points,
+            isDashed: isDynamic,
+          });
+        }
       }
 
       if (allowed.includes('REVISION')) {
@@ -1776,6 +1881,7 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                     { id: 'arrow-neutral', color: '#64748b' },
                     { id: 'arrow-creator', color: '#0d9488' },
                     { id: 'arrow-approve', color: '#059669' },
+                    { id: 'arrow-conditional', color: '#7c3aed' },
                     { id: 'arrow-revision', color: '#d97706' },
                     { id: 'arrow-reject', color: '#e11d48' },
                     { id: 'arrow-notif', color: '#0284c7' },
@@ -2668,11 +2774,39 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                               خروج پس از رای
                             </span>
                           )}
+                          {st.config.approveTarget === 'DYNAMIC_PICKER' && (
+                            <span
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold"
+                              title="انتخاب دستی سمت مقصد بعدی توسط کاربر در کارتابل"
+                            >
+                              پویا
+                            </span>
+                          )}
+                          {st.config.approveTarget === 'CONDITIONAL_RULES' && (
+                            <span
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-violet-50 text-violet-700 border border-violet-200 font-bold"
+                              title="مسیریابی بر اساس فیلدهای فرم یا پروژه"
+                            >
+                              {st.config.autoRouteOnEnter ? 'شرط خودکار' : 'شرط فیلد'}
+                            </span>
+                          )}
+                          {st.config.allowDynamicTargetOverride &&
+                            st.config.approveTarget !== 'DYNAMIC_PICKER' && (
+                              <span
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold"
+                                title="امکان تغییر دستی سمت بعدی در کارتابل"
+                              >
+                                + انتخاب سمت
+                              </span>
+                            )}
                           {!isWaitAll &&
                             !leavesCartable &&
                             !st.config.requireAttachment &&
                             !st.config.requireCommentOnApprove &&
-                            !st.config.requireCommentOnReject && (
+                            !st.config.requireCommentOnReject &&
+                            st.config.approveTarget !== 'DYNAMIC_PICKER' &&
+                            st.config.approveTarget !== 'CONDITIONAL_RULES' &&
+                            !st.config.allowDynamicTargetOverride && (
                               <span>{hasGw ? 'متصل به دروازه لوزی' : 'خروجی مستقیم'}</span>
                             )}
                         </div>
@@ -2779,9 +2913,19 @@ export const BpmnWorkflowCanvas: React.FC<BpmnWorkflowCanvasProps> = ({
                             style={{ transform: 'rotate(-45deg)' }}
                             className="flex flex-col items-center justify-center text-center pointer-events-none"
                           >
-                            <span className="text-sm font-black text-amber-800 leading-none">✕</span>
+                            <span className="text-sm font-black text-amber-800 leading-none">
+                              {st.config.approveTarget === 'CONDITIONAL_RULES'
+                                ? '⚡'
+                                : st.config.approveTarget === 'DYNAMIC_PICKER'
+                                ? '⇄'
+                                : '✕'}
+                            </span>
                             <span className="text-[8px] font-black text-amber-900 mt-0.5">
-                              شرط
+                              {st.config.approveTarget === 'CONDITIONAL_RULES'
+                                ? `${st.config.fieldRoutingRules?.length || 0} شرط`
+                                : st.config.approveTarget === 'DYNAMIC_PICKER'
+                                ? 'پویا'
+                                : 'شرط'}
                             </span>
                           </div>
                         </div>

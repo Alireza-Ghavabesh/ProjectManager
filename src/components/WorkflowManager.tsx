@@ -14,11 +14,13 @@ import {
   ProjectStructure,
   ProjectType,
   CustomForm,
+  DynamicField,
   StructurePositionNode,
 } from '../types';
 import { api } from '../services/api';
 import { hasPerm } from '../utils/permissions';
 import { WorkflowTrackingView } from './WorkflowTrackingView';
+import { WorkflowDynamicRoutingEditor } from './WorkflowDynamicRoutingEditor';
 import {
   BpmnWorkflowCanvas,
   BpmnBranchKind,
@@ -176,6 +178,7 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
   const [designerMode, setDesignerMode] = useState<'bpmn' | 'list'>('bpmn');
   const [loadedProjectTypes, setLoadedProjectTypes] = useState<ProjectType[]>(projectTypes);
   const [loadedForms, setLoadedForms] = useState<CustomForm[]>(customForms);
+  const [loadedDynamicFields, setLoadedDynamicFields] = useState<DynamicField[]>([]);
 
   // Toolbox state inside visual designer
   const [toolboxStructureId, setToolboxStructureId] = useState<string>('');
@@ -219,6 +222,10 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
       api.getForms(true).then(setLoadedForms).catch(() => {});
     }
   }, [customForms]);
+
+  useEffect(() => {
+    api.getDynamicFields().then(setLoadedDynamicFields).catch(() => {});
+  }, []);
 
   const loadAllStructurePositions = async () => {
     if (structures.length === 0) return;
@@ -552,6 +559,16 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
           requireCommentOnApprove: Boolean(parsedCfg.requireCommentOnApprove),
           requireCommentOnReject: Boolean(parsedCfg.requireCommentOnReject),
           allowAttachmentUploadInStep: parsedCfg.allowAttachmentUploadInStep !== false,
+          dynamicRouting: parsedCfg.dynamicRouting,
+          allowDynamicTargetOverride: Boolean(parsedCfg.allowDynamicTargetOverride),
+          fieldRoutingRules: Array.isArray(parsedCfg.fieldRoutingRules) ? parsedCfg.fieldRoutingRules : undefined,
+          conditionalFallbackTarget: parsedCfg.conditionalFallbackTarget,
+          conditionalFallbackStepOrder: parsedCfg.conditionalFallbackStepOrder,
+          conditionalFallbackPositionRefs: Array.isArray(parsedCfg.conditionalFallbackPositionRefs)
+            ? parsedCfg.conditionalFallbackPositionRefs
+            : undefined,
+          conditionalFallbackAfterAction: parsedCfg.conditionalFallbackAfterAction,
+          autoRouteOnEnter: Boolean(parsedCfg.autoRouteOnEnter),
         },
       };
     });
@@ -1675,12 +1692,23 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                                   </span>
                                 )}
                                 {(stepCfg.approveTarget === 'END_APPROVED' ||
+                                  stepCfg.approveTarget === 'DYNAMIC_PICKER' ||
+                                  stepCfg.approveTarget === 'CONDITIONAL_RULES' ||
                                   (stepCfg.approveTarget === 'CUSTOM_STEP' && stepCfg.onApproveStepOrder)) && (
                                   <span className="text-[10px] px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold">
                                     تایید ←{' '}
                                     {stepCfg.approveTarget === 'END_APPROVED'
                                       ? 'تصویب نهایی'
+                                      : stepCfg.approveTarget === 'DYNAMIC_PICKER'
+                                      ? 'انتخاب پویای سمت در کارتابل'
+                                      : stepCfg.approveTarget === 'CONDITIONAL_RULES'
+                                      ? `مسیریابی شرطی فیلدها (${stepCfg.fieldRoutingRules?.length || 0} قانون)`
                                       : `گام ${stepCfg.onApproveStepOrder}`}
+                                  </span>
+                                )}
+                                {stepCfg.allowDynamicTargetOverride && stepCfg.approveTarget !== 'DYNAMIC_PICKER' && (
+                                  <span className="text-[10px] px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold">
+                                    + امکان انتخاب دستی سمت
                                   </span>
                                 )}
                                 {stepCfg.requireAttachment && (
@@ -3470,7 +3498,49 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                               </span>
                             </span>
                           </label>
+
+                          <label className="flex items-start gap-2 cursor-pointer text-[11px] text-slate-800 pt-1 border-t border-rose-200/70">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(selectedStep.config.allowDynamicTargetOverride)}
+                              onChange={(e) =>
+                                handleStepConfigChange(
+                                  selectedStepIdx,
+                                  'allowDynamicTargetOverride',
+                                  e.target.checked
+                                )
+                              }
+                              className="mt-0.5 rounded text-indigo-600"
+                            />
+                            <span className="leading-relaxed">
+                              <strong className="text-indigo-950">
+                                امکان انتخاب/تغییر دستی سمت بعدی در کارتابل (علاوه بر مسیر پیش‌فرض)
+                              </strong>
+                              <span className="text-[10px] text-slate-500 block">
+                                به کاربر این گام اجازه می‌دهد هنگام تایید در کارتابل، پرونده را برای استعلام یا ارجاع مستقیم به سمت یا شخص دلخواه بفرستد.
+                              </span>
+                            </span>
+                          </label>
                         </div>
+
+                        {selectedStep.config.allowDynamicTargetOverride &&
+                          selectedStep.config.approveTarget !== 'DYNAMIC_PICKER' && (
+                            <WorkflowDynamicRoutingEditor
+                              mode="DYNAMIC_CONFIG"
+                              stepConfig={selectedStep.config}
+                              stepIdx={selectedStepIdx}
+                              steps={steps}
+                              onPatchConfig={(patch) => handleStepConfigPatch(selectedStepIdx, patch)}
+                              structures={structures}
+                              toolboxStructureId={toolboxStructureId}
+                              structurePositionsMap={structurePositionsMap}
+                              positions={positions}
+                              users={users}
+                              customForms={loadedForms}
+                              dynamicFields={loadedDynamicFields}
+                              diagramStartTrigger={diagramLayout.startTrigger}
+                            />
+                          )}
 
                         {/* Gateway Link */}
                         <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 flex items-center justify-between gap-2">
@@ -3699,6 +3769,8 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                             >
                               <option value="NEXT_STEP">مقصد: گام بعدی (یا پایان تایید)</option>
                               <option value="CUSTOM_STEP">مقصد: ارسال به گام دلخواه</option>
+                              <option value="DYNAMIC_PICKER">مقصد: انتخاب پویا توسط کاربر در کارتابل (سمت / شخص / گام)</option>
+                              <option value="CONDITIONAL_RULES">مقصد: مسیریابی خودکار بر اساس فیلدهای فرم / پروژه</option>
                               <option value="END_APPROVED">مقصد: پایان با «تایید اکثریت / نهایی»</option>
                             </select>
 
@@ -3720,6 +3792,42 @@ export const WorkflowManager: React.FC<WorkflowManagerProps> = ({
                                   </option>
                                 ))}
                               </select>
+                            )}
+
+                            {selectedStep.config.approveTarget === 'DYNAMIC_PICKER' && (
+                              <WorkflowDynamicRoutingEditor
+                                mode="DYNAMIC_CONFIG"
+                                stepConfig={selectedStep.config}
+                                stepIdx={selectedStepIdx}
+                                steps={steps}
+                                onPatchConfig={(patch) => handleStepConfigPatch(selectedStepIdx, patch)}
+                                structures={structures}
+                                toolboxStructureId={toolboxStructureId}
+                                structurePositionsMap={structurePositionsMap}
+                                positions={positions}
+                                users={users}
+                                customForms={loadedForms}
+                                dynamicFields={loadedDynamicFields}
+                                diagramStartTrigger={diagramLayout.startTrigger}
+                              />
+                            )}
+
+                            {selectedStep.config.approveTarget === 'CONDITIONAL_RULES' && (
+                              <WorkflowDynamicRoutingEditor
+                                mode="CONDITIONAL_RULES"
+                                stepConfig={selectedStep.config}
+                                stepIdx={selectedStepIdx}
+                                steps={steps}
+                                onPatchConfig={(patch) => handleStepConfigPatch(selectedStepIdx, patch)}
+                                structures={structures}
+                                toolboxStructureId={toolboxStructureId}
+                                structurePositionsMap={structurePositionsMap}
+                                positions={positions}
+                                users={users}
+                                customForms={loadedForms}
+                                dynamicFields={loadedDynamicFields}
+                                diagramStartTrigger={diagramLayout.startTrigger}
+                              />
                             )}
                           </div>
                         )}

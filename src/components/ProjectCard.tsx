@@ -29,6 +29,7 @@ import {
   Database,
   FileSpreadsheet,
   Eye,
+  Route,
 } from 'lucide-react';
 
 import { ProjectAttachments } from './ProjectAttachments';
@@ -510,11 +511,30 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                     ? ` · ${project.currentPositionTitle}`
                     : ''}
                 </span>
-              </>
-            ) : (
-              <span className="text-[11px] text-slate-400">بدون گردش کار</span>
-            )}
-          </div>
+                  {project.runtimeRouting?.active && (
+                    <span
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                        project.runtimeRouting.priority === 'IMMEDIATE'
+                          ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                          : project.runtimeRouting.priority === 'URGENT'
+                          ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                          : 'bg-indigo-100 text-indigo-800 border border-indigo-200'
+                      }`}
+                      title={project.runtimeRouting.customNote || 'ارجاع پویا'}
+                    >
+                      <Route className="w-2.5 h-2.5" />
+                      {project.runtimeRouting.priority === 'IMMEDIATE'
+                        ? 'آنی · ارجاع پویا'
+                        : project.runtimeRouting.priority === 'URGENT'
+                        ? 'فوری · ارجاع پویا'
+                        : 'ارجاع پویا'}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="text-[11px] text-slate-400">بدون گردش کار</span>
+              )}
+            </div>
 
           {/* Column 3 (2 cols): Workflow/Majority Status & Participation */}
           <div className="lg:col-span-2 min-w-0 flex lg:flex-col items-center lg:items-start justify-between gap-1">
@@ -732,6 +752,31 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                   }`}
                 >
                   کار فعلی: {project.currentTaskTitle}
+                </span>
+              )}
+              {project.runtimeRouting?.active && !isCompletedOrRejected && (
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border ${
+                    project.runtimeRouting.priority === 'IMMEDIATE'
+                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                      : project.runtimeRouting.priority === 'URGENT'
+                      ? 'bg-amber-50 border-amber-200 text-amber-800'
+                      : 'bg-indigo-50 border-indigo-200 text-indigo-800'
+                  }`}
+                  title={project.runtimeRouting.customNote || undefined}
+                >
+                  <Route className="w-3.5 h-3.5" />
+                  <span>
+                    ارجاع پویا
+                    {project.runtimeRouting.priority === 'IMMEDIATE'
+                      ? ' (آنی)'
+                      : project.runtimeRouting.priority === 'URGENT'
+                      ? ' (فوری)'
+                      : ''}
+                    {project.runtimeRouting.assignedByName
+                      ? ` از ${project.runtimeRouting.assignedByName}`
+                      : ''}
+                  </span>
                 </span>
               )}
             </div>

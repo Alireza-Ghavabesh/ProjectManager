@@ -126,10 +126,60 @@ function getActorPositionIds(actorUser: any): Set<string> {
   return set;
 }
 
-function resolveStepUsers(stepRow: any, creatorId: string | null, allUsersMap: Map<string, any>): any[] {
+function resolveStepUsers(
+  stepRow: any,
+  creatorId: string | null,
+  allUsersMap: Map<string, any>,
+  runtimeRoutingJson?: string | null
+): any[] {
+  const results = new Map<string, any>();
+
+  if (runtimeRoutingJson) {
+    const rt = safeJsonParse<any>(runtimeRoutingJson, null);
+    if (rt && rt.active) {
+      if (rt.mode === 'CREATOR') {
+        if (creatorId && allUsersMap.has(creatorId)) {
+          results.set(creatorId, allUsersMap.get(creatorId));
+        }
+        return Array.from(results.values());
+      }
+      const rtRefs: Array<{ positionId: string; structureId?: string | null }> = Array.isArray(rt.positionRefs)
+        ? rt.positionRefs.filter((r: any) => r && typeof r.positionId === 'string' && r.positionId.trim())
+        : [];
+      if (rtRefs.length > 0) {
+        try {
+          const structRows = db
+            .prepare(
+              `SELECT DISTINCT spu.userId, sp.positionId, sp.structureId
+               FROM structure_position_users spu
+               JOIN structure_positions sp ON spu.structurePositionId = sp.id`
+            )
+            .all() as Array<{ userId: string; positionId: string; structureId: string }>;
+          for (const ref of rtRefs) {
+            const effStructId = ref.structureId || null;
+            for (const r of structRows) {
+              if (r.positionId === ref.positionId && (!effStructId || r.structureId === effStructId)) {
+                const u = allUsersMap.get(r.userId);
+                if (u) results.set(u.id, u);
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (Array.isArray(rt.userIds)) {
+        for (const uid of rt.userIds) {
+          const u = allUsersMap.get(uid);
+          if (u) results.set(u.id, u);
+        }
+      }
+      return Array.from(results.values());
+    }
+  }
+
   if (!stepRow) return [];
   const cfg = safeJsonParse<any>(stepRow.configJson, {});
-  const results = new Map<string, any>();
 
   if (cfg.assigneeMode === 'CREATOR') {
     if (creatorId && allUsersMap.has(creatorId)) {
@@ -329,7 +379,12 @@ export async function dispatchWorkflowNotifications(params: DispatchWorkflowNoti
             userRecipientMap.set(params.actorUser.id, allUsersMap.get(params.actorUser.id));
           }
         } else if (mode === 'CURRENT_STEP_ASSIGNEES') {
-          const assignees = resolveStepUsers(activeStepRow, project.createdById || null, allUsersMap);
+          const assignees = resolveStepUsers(
+            activeStepRow,
+            project.createdById || null,
+            allUsersMap,
+            project.runtimeRoutingJson || null
+          );
           for (const u of assignees) userRecipientMap.set(u.id, u);
         } else if (mode === 'WORKFLOW_PARTICIPANTS') {
           if (project.createdById && allUsersMap.has(project.createdById)) {

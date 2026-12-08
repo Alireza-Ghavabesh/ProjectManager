@@ -681,7 +681,27 @@ class ApiService {
     }
   }
 
-  async transitionWorkflow(projectId: string, payload: { action: string; comment?: string; nextStepOrder?: number; nextPositionId?: string; adminOverride?: boolean }) {
+  async transitionWorkflow(
+    projectId: string,
+    payload: {
+      action: string;
+      comment?: string;
+      nextStepOrder?: number;
+      nextPositionId?: string;
+      adminOverride?: boolean;
+      dynamicTarget?: {
+        targetKind: 'STEP' | 'POSITIONS' | 'USERS' | 'CREATOR' | 'END_APPROVED';
+        stepOrder?: number;
+        positionRefs?: Array<{ positionId: string; structureId?: string | null }>;
+        userIds?: string[];
+        taskTitle?: string;
+        customNote?: string;
+        priority?: 'NORMAL' | 'URGENT' | 'IMMEDIATE';
+        afterAction?: 'NEXT_STEP' | 'RETURN_TO_SENDER_STEP' | 'DYNAMIC_CHAIN' | 'END_APPROVED' | 'CUSTOM_STEP';
+        continuationStepOrder?: number;
+      };
+    }
+  ) {
     const res = await fetch(`/api/projects/${projectId}/workflow-transition`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...this.getAuthHeader() },

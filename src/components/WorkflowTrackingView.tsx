@@ -34,6 +34,7 @@ import {
   UserCheck,
   FolderTree,
   Lock,
+  Route,
 } from 'lucide-react';
 
 interface WorkflowTrackingViewProps {
@@ -754,6 +755,26 @@ export const WorkflowTrackingView: React.FC<WorkflowTrackingViewProps> = ({
                         }`}
                       >
                         کار فعلی: {item.currentTaskTitle}
+                      </span>
+                    )}
+                    {!isFinished && item.runtimeRouting?.active && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[10px] font-bold border ${
+                          item.runtimeRouting.priority === 'IMMEDIATE'
+                            ? 'bg-rose-50 text-rose-800 border-rose-200'
+                            : item.runtimeRouting.priority === 'URGENT'
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                        }`}
+                        title={item.runtimeRouting.customNote || undefined}
+                      >
+                        <Route className="w-3 h-3" />
+                        ارجاع پویا
+                        {item.runtimeRouting.priority === 'IMMEDIATE'
+                          ? ' · آنی'
+                          : item.runtimeRouting.priority === 'URGENT'
+                          ? ' · فوری'
+                          : ''}
                       </span>
                     )}
                     {item.isDeadlineExpired && (

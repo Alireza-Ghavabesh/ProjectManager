@@ -3,8 +3,13 @@ import { Project, ProjectAttachment, User } from '../types';
 import { api } from '../services/api';
 import { hasPerm } from '../utils/permissions';
 import { getActionBadgeMeta } from '../utils/workflowActions';
+import { findMatchingWorkflowFieldRule } from '../utils/workflowConditions';
 import { ProjectAttachments } from './ProjectAttachments';
 import { FormFieldValueDisplay, extractFormFieldValue } from './DynamicFormFieldInput';
+import {
+  WorkflowDynamicTargetPicker,
+  DynamicTargetDraft,
+} from './WorkflowDynamicTargetPicker';
 import { 
   GitBranch, 
   CheckCircle2, 
@@ -19,7 +24,9 @@ import {
   Edit3,
   Paperclip,
   ShieldCheck,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Route,
+  Sparkles,
 } from 'lucide-react';
 
 interface WorkflowTransitionModalProps {
@@ -67,18 +74,20 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
   const isCreatorRevisionTurn =
     project.status === 'NEEDS_REVISION' && Number(rawStepOrder) === 0;
   const currentStepIndex = isCreatorRevisionTurn ? 0 : Math.max(0, rawStepOrder - 1);
+  const rt = project.runtimeRouting && project.runtimeRouting.active ? project.runtimeRouting : null;
   const currentStep = isCreatorRevisionTurn ? undefined : steps[currentStepIndex];
   const nextStep = isCreatorRevisionTurn ? steps[0] : steps[currentStepIndex + 1];
   const logs = project.workflowLogs || [];
   const stepProgress = project.currentStepApprovalProgress;
-  const currentApprovalMode = currentStep?.config?.approvalMode || stepProgress?.mode || 'SINGLE';
-  const currentRevisionMode = currentStep?.config?.revisionMode || stepProgress?.revisionMode || 'SINGLE';
-  const currentRejectMode = currentStep?.config?.rejectMode || stepProgress?.rejectMode || 'SINGLE';
-  const currentVoteCollectionMode =
-    currentStep?.config?.voteCollectionMode || stepProgress?.voteCollectionMode || 'EARLY_DECIDE';
-  const leavesCartable = Boolean(
-    currentStep?.config?.removeFromCartableAfterVote ?? (currentVoteCollectionMode === 'WAIT_ALL')
-  );
+  const currentApprovalMode = rt ? 'SINGLE' : (currentStep?.config?.approvalMode || stepProgress?.mode || 'SINGLE');
+  const currentRevisionMode = rt ? 'SINGLE' : (currentStep?.config?.revisionMode || stepProgress?.revisionMode || 'SINGLE');
+  const currentRejectMode = rt ? 'SINGLE' : (currentStep?.config?.rejectMode || stepProgress?.rejectMode || 'SINGLE');
+  const currentVoteCollectionMode = rt
+    ? 'EARLY_DECIDE'
+    : (currentStep?.config?.voteCollectionMode || stepProgress?.voteCollectionMode || 'EARLY_DECIDE');
+  const leavesCartable = rt
+    ? false
+    : Boolean(currentStep?.config?.removeFromCartableAfterVote ?? (currentVoteCollectionMode === 'WAIT_ALL'));
   const hasCurrentUserVotedInStep = Boolean(
     stepProgress?.hasCurrentUserVoted ||
       stepProgress?.hasCurrentUserApproved ||
@@ -92,14 +101,19 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
       : project.currentPositionId
       ? [project.currentPositionId]
       : [];
-  const activeRefs =
-    currentStep?.config?.positionRefs && currentStep.config.positionRefs.length > 0
-      ? currentStep.config.positionRefs
-      : currentPosIds.map((pid) => ({ positionId: pid, structureId: currentStep?.structureId || null }));
+  const activeRefs = rt
+    ? (rt.positionRefs || [])
+    : currentStep?.config?.positionRefs && currentStep.config.positionRefs.length > 0
+    ? currentStep.config.positionRefs
+    : currentPosIds.map((pid) => ({ positionId: pid, structureId: currentStep?.structureId || null }));
   const isAssignee = Boolean(
     project.isMyWorkflowTurn ||
       (isCreatorRevisionTurn && project.createdById === currentUser.id) ||
-      (!isCreatorRevisionTurn &&
+      (rt &&
+        ((rt.mode === 'CREATOR' && project.createdById === currentUser.id) ||
+          (Array.isArray(rt.userIds) && rt.userIds.includes(currentUser.id)))) ||
+      (!rt &&
+        !isCreatorRevisionTurn &&
         currentStep?.config?.assigneeMode === 'CREATOR' &&
         project.createdById === currentUser.id) ||
       project.currentAssignees?.some((a) => a.id === currentUser.id) ||
@@ -175,6 +189,7 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
 
   const showQuorumBar =
     Boolean(stepProgress) &&
+    !rt &&
     !isCreatorRevisionTurn &&
     (currentApprovalMode === 'MAJORITY' ||
       currentApprovalMode === 'ALL' ||
@@ -185,13 +200,142 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
       currentVoteCollectionMode === 'WAIT_ALL') &&
     !isCompletedOrRejected;
 
+  const matchedConditionalRule = useMemo(() => {
+    if (rt || isCreatorRevisionTurn || currentStep?.config?.approveTarget !== 'CONDITIONAL_RULES') {
+      return null;
+    }
+    return findMatchingWorkflowFieldRule(
+      {
+        title: project.title,
+        description: project.description,
+        productionType: project.productionType,
+        projectTypeId: project.projectTypeId,
+        formId: project.formId,
+        recordKind: project.recordKind,
+        location: project.location,
+        budgetEstimated: project.budgetEstimated,
+        deadline: project.deadline,
+        deliveryDate: project.deliveryDate,
+        createdById: project.createdById,
+        attachmentsCount: attachments.length,
+        requirements: project.requirements || {},
+        formFields: project.formFields || [],
+      },
+      currentStep.config.fieldRoutingRules
+    );
+  }, [rt, isCreatorRevisionTurn, currentStep, project, attachments.length]);
+
+  const isMandatoryDynamicPicker = Boolean(
+    !isCreatorRevisionTurn &&
+      !rt &&
+      (currentStep?.config?.approveTarget === 'DYNAMIC_PICKER' ||
+        (currentStep?.config?.approveTarget === 'CONDITIONAL_RULES' &&
+          ((matchedConditionalRule && matchedConditionalRule.targetKind === 'DYNAMIC_PICKER') ||
+            (!matchedConditionalRule && currentStep?.config?.conditionalFallbackTarget === 'DYNAMIC_PICKER'))))
+  );
+
+  const canOptionalDynamicOverride = Boolean(
+    !isCreatorRevisionTurn &&
+      !isMandatoryDynamicPicker &&
+      (rt
+        ? rt.afterAction === 'DYNAMIC_CHAIN' || isAdminOverriding
+        : currentStep?.config?.allowDynamicTargetOverride || isAdminOverriding)
+  );
+
+  const [useDynamicOverride, setUseDynamicOverride] = useState(false);
+  const [dynamicDraft, setDynamicDraft] = useState<DynamicTargetDraft>(() => ({
+    targetKind:
+      currentStep?.config?.dynamicRouting?.targetScope === 'WORKFLOW_STEPS' ? 'STEP' : 'POSITIONS',
+    positionRefs: [],
+    stepOrder: nextStep?.stepOrder || steps[0]?.stepOrder || 1,
+    userIds: [],
+    taskTitle: '',
+    customNote: '',
+    priority: 'NORMAL',
+    afterAction:
+      (currentStep?.config?.dynamicRouting?.defaultAfterAction as DynamicTargetDraft['afterAction']) ||
+      'RETURN_TO_SENDER_STEP',
+    continuationStepOrder: nextStep?.stepOrder || steps[0]?.stepOrder || 1,
+  }));
+
+  useEffect(() => {
+    setUseDynamicOverride(false);
+    setAdminOverride(false);
+    setDynamicDraft({
+      targetKind:
+        currentStep?.config?.dynamicRouting?.targetScope === 'WORKFLOW_STEPS' ? 'STEP' : 'POSITIONS',
+      positionRefs: [],
+      stepOrder: nextStep?.stepOrder || steps[0]?.stepOrder || 1,
+      userIds: [],
+      taskTitle: '',
+      customNote: '',
+      priority: 'NORMAL',
+      afterAction:
+        (currentStep?.config?.dynamicRouting?.defaultAfterAction as DynamicTargetDraft['afterAction']) ||
+        'RETURN_TO_SENDER_STEP',
+      continuationStepOrder: nextStep?.stepOrder || steps[0]?.stepOrder || 1,
+    });
+  }, [project.id, rawStepOrder]);
+
+  const showDynamicPickerNow =
+    action === 'FORWARD' &&
+    canSubmitAction &&
+    (isMandatoryDynamicPicker || (canOptionalDynamicOverride && useDynamicOverride));
+
   const approveTargetLabel = (() => {
     if (isCreatorRevisionTurn) {
       return steps[0] ? `به گام ۱: ${steps[0].title}` : 'به گام اول گردش کار';
     }
+    if (rt) {
+      if (useDynamicOverride && showDynamicPickerNow) {
+        return 'ارسال به مقصد انتخاب‌شده';
+      }
+      if (rt.afterAction === 'RETURN_TO_SENDER_STEP') {
+        const sOrd = rt.returnToStepOrder || rawStepOrder;
+        const sObj = steps.find((s) => s.stepOrder === sOrd);
+        return sObj ? `بازگشت به گام ${sOrd}: ${sObj.title}` : `بازگشت به گام ${sOrd}`;
+      }
+      if (rt.afterAction === 'END_APPROVED') return 'تصویب نهایی و اتمام';
+      if (rt.afterAction === 'DYNAMIC_CHAIN') return 'ادامه زنجیره پویا / انتخاب مقصد';
+      if (rt.afterAction === 'CUSTOM_STEP' && rt.continuationStepOrder) {
+        const cStep = steps.find((s) => s.stepOrder === rt.continuationStepOrder);
+        return cStep ? `به گام ${cStep.stepOrder}: ${cStep.title}` : `به گام ${rt.continuationStepOrder}`;
+      }
+      return nextStep ? `به: ${nextStep.title}` : 'تصویب نهایی';
+    }
     const cfg = currentStep?.config;
     if (cfg?.approveBehavior === 'RECORD_AND_WAIT' && !cfg?.hasGateway) {
       return 'ثبت رای موافق در تاریخچه وضعیت';
+    }
+    if (useDynamicOverride && canOptionalDynamicOverride) {
+      return 'انتخاب دستی مقصد در پایین فرم';
+    }
+    if (cfg?.approveTarget === 'DYNAMIC_PICKER') {
+      return 'انتخاب دستی سمت / کاربر / گام بعدی';
+    }
+    if (cfg?.approveTarget === 'CONDITIONAL_RULES') {
+      if (matchedConditionalRule) {
+        if (matchedConditionalRule.targetKind === 'DYNAMIC_PICKER') {
+          return `شرط «${matchedConditionalRule.label}» ← انتخاب دستی`;
+        }
+        if (matchedConditionalRule.targetKind === 'END_APPROVED') {
+          return `شرط «${matchedConditionalRule.label}» ← تصویب نهایی`;
+        }
+        if (matchedConditionalRule.targetKind === 'STEP') {
+          const st = steps.find((s) => s.stepOrder === matchedConditionalRule.targetStepOrder);
+          return `شرط «${matchedConditionalRule.label}» ← ${st ? st.title : `گام ${matchedConditionalRule.targetStepOrder}`}`;
+        }
+        return `شرط «${matchedConditionalRule.label}» ← کارتابل اختصاصی`;
+      }
+      const fb = cfg.conditionalFallbackTarget || 'NEXT_STEP';
+      if (fb === 'DYNAMIC_PICKER') return 'مسیر پیش‌فرض ← انتخاب دستی';
+      if (fb === 'END_APPROVED') return 'مسیر پیش‌فرض ← تصویب نهایی';
+      if (fb === 'POSITIONS') return 'مسیر پیش‌فرض ← سمت اختصاصی';
+      if (fb === 'CUSTOM_STEP' && cfg.conditionalFallbackStepOrder) {
+        const st = steps.find((s) => s.stepOrder === cfg.conditionalFallbackStepOrder);
+        return st ? `پیش‌فرض ← گام ${st.stepOrder}: ${st.title}` : `پیش‌فرض ← گام ${cfg.conditionalFallbackStepOrder}`;
+      }
+      return nextStep ? `پیش‌فرض ← ${nextStep.title}` : 'پیش‌فرض ← تصویب نهایی';
     }
     if (cfg?.approveTarget === 'END_APPROVED') return 'تصویب نهایی و اتمام';
     if (cfg?.approveTarget === 'CUSTOM_STEP' && cfg.onApproveStepOrder) {
@@ -346,6 +490,21 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
       return;
     }
 
+    if (showDynamicPickerNow) {
+      if (dynamicDraft.targetKind === 'POSITIONS' && dynamicDraft.positionRefs.length === 0) {
+        setError('لطفاً حداقل یک سمت سازمانی مقصد را برای ارسال به کارتابل انتخاب کنید.');
+        return;
+      }
+      if (dynamicDraft.targetKind === 'USERS' && dynamicDraft.userIds.length === 0) {
+        setError('لطفاً حداقل یک کاربر مقصد را انتخاب کنید.');
+        return;
+      }
+      if (dynamicDraft.targetKind === 'STEP' && !dynamicDraft.stepOrder) {
+        setError('لطفاً گام مقصد در گردش کار را انتخاب کنید.');
+        return;
+      }
+    }
+
     setLoading(true);
     setError('');
 
@@ -354,6 +513,23 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
         action,
         comment: comment.trim(),
         adminOverride: !isAssignee && currentUser.role === 'ADMIN' ? adminOverride : undefined,
+        dynamicTarget: showDynamicPickerNow
+          ? {
+              targetKind: dynamicDraft.targetKind,
+              stepOrder: dynamicDraft.targetKind === 'STEP' ? dynamicDraft.stepOrder : undefined,
+              positionRefs:
+                dynamicDraft.targetKind === 'POSITIONS' ? dynamicDraft.positionRefs : undefined,
+              userIds: dynamicDraft.targetKind === 'USERS' ? dynamicDraft.userIds : undefined,
+              taskTitle: dynamicDraft.taskTitle.trim() || undefined,
+              customNote: dynamicDraft.customNote.trim() || undefined,
+              priority: dynamicDraft.priority,
+              afterAction: dynamicDraft.afterAction,
+              continuationStepOrder:
+                dynamicDraft.afterAction === 'CUSTOM_STEP'
+                  ? dynamicDraft.continuationStepOrder || undefined
+                  : undefined,
+            }
+          : undefined,
       });
       onSuccess();
       onClose();
@@ -948,6 +1124,110 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
                 )}
               </div>
             </div>
+          )}
+
+          {/* Active Runtime Dynamic Routing Info Banner */}
+          {rt && !isCompletedOrRejected && (
+            <div
+              className={`p-3.5 rounded-2xl border text-xs space-y-1.5 ${
+                rt.priority === 'IMMEDIATE'
+                  ? 'bg-rose-50 border-rose-300 text-rose-950'
+                  : rt.priority === 'URGENT'
+                  ? 'bg-amber-50 border-amber-300 text-amber-950'
+                  : 'bg-indigo-50/80 border-indigo-200 text-indigo-950'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-black flex items-center gap-1.5">
+                  <Route className="w-4 h-4 shrink-0" />
+                  <span>
+                    ارجاع / استعلام مستقیم در کارتابل
+                    {rt.assignedByName ? ` از طرف ${rt.assignedByName}` : ''}
+                  </span>
+                </span>
+                {rt.priority && rt.priority !== 'NORMAL' && (
+                  <span
+                    className={`px-2 py-0.5 rounded-lg text-[10px] font-black border ${
+                      rt.priority === 'IMMEDIATE'
+                        ? 'bg-rose-600 text-white border-rose-700'
+                        : 'bg-amber-500 text-white border-amber-600'
+                    }`}
+                  >
+                    {rt.priority === 'IMMEDIATE' ? 'اولویت آنی' : 'اولویت فوری'}
+                  </span>
+                )}
+              </div>
+              {rt.matchedRuleLabel && (
+                <div className="text-[11px] font-semibold">
+                  قانون شرطی فعال: <span className="font-black">«{rt.matchedRuleLabel}»</span>
+                </div>
+              )}
+              {rt.customNote && (
+                <div className="p-2 rounded-xl bg-white/80 border border-current/15 text-[11px] font-medium">
+                  یادداشت ارجاع‌دهنده: «{rt.customNote}»
+                </div>
+              )}
+              <div className="text-[11px] opacity-90">
+                پس از تایید شما: <strong>{approveTargetLabel}</strong>
+              </div>
+            </div>
+          )}
+
+          {/* Live Conditional Field Routing Preview */}
+          {action === 'FORWARD' &&
+            !rt &&
+            !isCreatorRevisionTurn &&
+            !isCompletedOrRejected &&
+            currentStep?.config?.approveTarget === 'CONDITIONAL_RULES' && (
+              <div className="p-3 rounded-2xl bg-violet-50/80 border border-violet-200 text-violet-950 text-xs space-y-1">
+                <div className="font-black flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-violet-600 shrink-0" />
+                  <span>
+                    {matchedConditionalRule
+                      ? `مسیریابی خودکار طبق قانون «${matchedConditionalRule.label}»`
+                      : 'هیچ شرطی منطبق نبود — اعمال مسیر پیش‌فرض'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-violet-900">
+                  مقصد بعدی با تایید شما: <strong>{approveTargetLabel}</strong>
+                </p>
+              </div>
+            )}
+
+          {/* Optional Toggle when step allows changing/overriding target */}
+          {action === 'FORWARD' &&
+            canSubmitAction &&
+            !isCompletedOrRejected &&
+            canOptionalDynamicOverride && (
+              <label className="flex items-center gap-2.5 p-3 rounded-2xl bg-indigo-50/60 border border-indigo-200 cursor-pointer text-xs text-indigo-950">
+                <input
+                  type="checkbox"
+                  checked={useDynamicOverride}
+                  onChange={(e) => setUseDynamicOverride(e.target.checked)}
+                  className="w-4 h-4 rounded text-indigo-600 accent-indigo-600"
+                />
+                <span className="leading-relaxed">
+                  <strong className="font-black block">
+                    انتخاب دستی سمت / شخص بعدی هنگام تایید (تغییر یا استعلام)
+                  </strong>
+                  <span className="text-[10px] text-indigo-800">
+                    در صورت فعال کردن، می‌توانید مشخص کنید پرونده پس از تایید دقیقاً به کارتابل کدام سمت یا شخص ارسال شود.
+                  </span>
+                </span>
+              </label>
+            )}
+
+          {/* Dynamic Target Picker */}
+          {showDynamicPickerNow && (
+            <WorkflowDynamicTargetPicker
+              value={dynamicDraft}
+              onChange={setDynamicDraft}
+              steps={steps}
+              currentStepOrder={rawStepOrder}
+              dynamicConfig={currentStep?.config?.dynamicRouting}
+              disabled={loading || lockedAfterVote || isCompletedOrRejected}
+              isAdminOverride={isAdminOverriding}
+            />
           )}
 
           <div>

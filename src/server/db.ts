@@ -644,6 +644,9 @@ export function initDatabase() {
   try {
     db.prepare('ALTER TABLE projects ADD COLUMN formFieldsJson TEXT').run();
   } catch (e) {}
+  try {
+    db.prepare('ALTER TABLE projects ADD COLUMN runtimeRoutingJson TEXT').run();
+  } catch (e) {}
 
   try {
     const wfStepsTbl = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='workflow_steps'").get() as { sql?: string } | undefined;

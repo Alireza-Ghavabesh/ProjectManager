@@ -10,6 +10,7 @@ import {
 import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { createJwtToken, getServerHmacSecret, verifyJwtToken } from './jwt.js';
 import { isDeadlineExpired } from '../utils/formatters.js';
+import { findMatchingWorkflowFieldRule } from '../utils/workflowConditions.js';
 import {
   triggerSmsForEvent,
   sendSmsViaProvider,
@@ -2115,6 +2116,291 @@ function normalizeStepPositionRefs(
     .map((pid) => ({ positionId: pid.trim(), structureId: structureId || null }));
 }
 
+function parseRuntimeRouting(raw: unknown): any | null {
+  if (!raw) return null;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (parsed && typeof parsed === 'object' && parsed.active === true) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveActiveStepContext(
+  project: any,
+  stepObj: any,
+  creatorUserObj: any,
+  allUsers: any[],
+  structAssignments: Array<{ userId: string; positionId: string; structureId: string; structureTitle?: string }>,
+  posMap?: Map<string, { id: string; title: string; color?: string }>
+) {
+  const rt = parseRuntimeRouting(project?.runtimeRoutingJson);
+  if (rt && rt.active) {
+    const isCreatorMode = rt.mode === 'CREATOR';
+    const positionRefs = isCreatorMode ? [] : normalizeStepPositionRefs([], null, rt.positionRefs);
+    const positionIds = Array.from(new Set(positionRefs.map((r) => r.positionId)));
+    const userIds: string[] = isCreatorMode ? [] : (Array.isArray(rt.userIds) ? rt.userIds : []);
+    const assignees = isCreatorMode
+      ? creatorUserObj
+        ? [
+            {
+              id: creatorUserObj.id,
+              name: creatorUserObj.name,
+              username: creatorUserObj.username,
+              avatar: creatorUserObj.avatar,
+              phone: creatorUserObj.phone,
+              role: creatorUserObj.role,
+              positionTitle: creatorUserObj.positionTitle,
+              sources: ['ثبت‌کننده اولیه (ارجاع پویا)'],
+            },
+          ]
+        : []
+      : resolveAssigneesForStepPositions(
+          positionIds,
+          null,
+          allUsers,
+          structAssignments,
+          posMap,
+          userIds,
+          'POSITIONS',
+          creatorUserObj,
+          positionRefs
+        );
+    const distinctStructs = Array.from(
+      new Set(positionRefs.map((r) => r.structureId).filter((sid): sid is string => Boolean(sid)))
+    );
+    return {
+      runtimeRouting: rt,
+      isRuntimeOverride: true,
+      isCreatorMode,
+      positionIds,
+      positionRefs,
+      userIds,
+      structureId: distinctStructs.length === 1 ? distinctStructs[0] : null,
+      assignees,
+    };
+  }
+
+  const isCreatorMode = Boolean(stepObj?.config?.assigneeMode === 'CREATOR');
+  const positionIds: string[] = isCreatorMode
+    ? []
+    : stepObj
+    ? (stepObj.positionIds || parseStepPositionIds(stepObj))
+    : project?.currentPositionId
+    ? [String(project.currentPositionId)]
+    : [];
+  const positionRefs = isCreatorMode
+    ? []
+    : normalizeStepPositionRefs(positionIds, stepObj?.structureId || null, stepObj?.config?.positionRefs);
+  const userIds: string[] = Array.isArray(stepObj?.config?.userIds) ? stepObj.config.userIds : [];
+  const assignees = resolveAssigneesForStepPositions(
+    positionIds,
+    stepObj?.structureId || null,
+    allUsers,
+    structAssignments,
+    posMap,
+    userIds,
+    stepObj?.config?.assigneeMode,
+    creatorUserObj,
+    stepObj?.config?.positionRefs
+  );
+  return {
+    runtimeRouting: null,
+    isRuntimeOverride: false,
+    isCreatorMode,
+    positionIds,
+    positionRefs,
+    userIds,
+    structureId: stepObj?.structureId || null,
+    assignees,
+  };
+}
+
+function buildConditionEvalRecord(project: any) {
+  let attachmentsCount = 0;
+  try {
+    if (project?.id) {
+      attachmentsCount =
+        (db.prepare('SELECT COUNT(*) as cnt FROM project_attachments WHERE projectId = ?').get(project.id) as any)
+          ?.cnt || 0;
+    }
+  } catch {}
+  return {
+    title: project?.title || '',
+    description: project?.description || '',
+    productionType: project?.productionType || '',
+    projectTypeId: project?.projectTypeId || null,
+    formId: project?.formId || null,
+    recordKind: project?.recordKind || 'PROJECT',
+    location: project?.location || '',
+    budgetEstimated: project?.budgetEstimated || '',
+    deadline: project?.deadline || '',
+    deliveryDate: project?.deliveryDate || '',
+    createdById: project?.createdById || null,
+    attachmentsCount,
+    requirements: project?.requirements || undefined,
+    requirementsJson: project?.requirementsJson || '{}',
+    formFields: project?.formFields || undefined,
+    formFieldsJson: project?.formFieldsJson || null,
+  };
+}
+
+function resolveRuntimeOrStepAutoRouteOnEnter(params: {
+  project: any;
+  steps: any[];
+  initialStepOrder: number;
+  initialPositionId: string | null;
+  initialTaskTitle: string | null;
+  initialStatus: string;
+  initialMajorityResult: string;
+  actorUserId: string;
+  now: string;
+}): {
+  status: string;
+  majorityResult: string;
+  stepOrder: number;
+  positionId: string | null;
+  taskTitle: string | null;
+  runtimeRoutingJson: string | null;
+  autoHopLogs: Array<{ fromStepOrder: number; toPositionId: string | null; comment: string }>;
+} {
+  let status = params.initialStatus;
+  let majorityResult = params.initialMajorityResult;
+  let stepOrder = params.initialStepOrder;
+  let positionId = params.initialPositionId;
+  let taskTitle = params.initialTaskTitle;
+  let runtimeRoutingJson: string | null = null;
+  const autoHopLogs: Array<{ fromStepOrder: number; toPositionId: string | null; comment: string }> = [];
+
+  if (status !== 'IN_REVIEW' || params.steps.length === 0) {
+    return { status, majorityResult, stepOrder, positionId, taskTitle, runtimeRoutingJson, autoHopLogs };
+  }
+
+  const evalRecord = buildConditionEvalRecord(params.project);
+  const maxHops = params.steps.length + 2;
+
+  for (let hop = 0; hop < maxHops; hop++) {
+    const stepRow = params.steps.find((s) => Number(s.stepOrder) === Number(stepOrder));
+    if (!stepRow) break;
+    const cfg = parseStepConfig(stepRow.configJson);
+    if (cfg?.approveTarget !== 'CONDITIONAL_RULES' || cfg?.autoRouteOnEnter !== true) {
+      break;
+    }
+
+    const matchedRule = findMatchingWorkflowFieldRule(evalRecord, cfg.fieldRoutingRules);
+    const targetKind = matchedRule ? matchedRule.targetKind : (cfg.conditionalFallbackTarget || 'NEXT_STEP');
+    const ruleLabel = matchedRule ? matchedRule.label : 'مسیر پیش‌فرض شرطی';
+
+    if (targetKind === 'DYNAMIC_PICKER') {
+      // Cannot auto-hop without user input; pause on this step so assignee can pick
+      break;
+    }
+
+    if (targetKind === 'END_APPROVED') {
+      status = 'APPROVED';
+      majorityResult = 'APPROVED';
+      positionId = null;
+      taskTitle = null;
+      runtimeRoutingJson = null;
+      autoHopLogs.push({
+        fromStepOrder: stepOrder,
+        toPositionId: null,
+        comment: `مسیریابی خودکار بر اساس فیلد (${ruleLabel}): تایید و اتمام گردش کار`,
+      });
+      break;
+    }
+
+    if (targetKind === 'POSITIONS' || targetKind === 'USERS' || targetKind === 'CREATOR') {
+      const refs = matchedRule
+        ? normalizeStepPositionRefs([], null, matchedRule.targetPositionRefs)
+        : normalizeStepPositionRefs([], null, cfg.conditionalFallbackPositionRefs);
+      const userIds = matchedRule && Array.isArray(matchedRule.targetUserIds) ? matchedRule.targetUserIds : [];
+      const afterAction = matchedRule
+        ? (matchedRule.afterAction || 'NEXT_STEP')
+        : (cfg.conditionalFallbackAfterAction || 'NEXT_STEP');
+      const customTask = matchedRule?.customTaskTitle?.trim() || null;
+
+      if (targetKind === 'POSITIONS' && refs.length === 0 && userIds.length === 0) {
+        break;
+      }
+
+      const rtMode =
+        targetKind === 'CREATOR'
+          ? 'CREATOR'
+          : refs.length > 0 && userIds.length > 0
+          ? 'HYBRID'
+          : userIds.length > 0
+          ? 'USERS'
+          : 'POSITIONS';
+
+      const rtObj = {
+        active: true,
+        mode: rtMode,
+        positionRefs: refs,
+        userIds,
+        taskTitle: customTask || stepRow.title || 'بررسی ارجاع شرطی',
+        priority: 'NORMAL',
+        afterAction,
+        continuationStepOrder: matchedRule?.continuationStepOrder || null,
+        returnToStepOrder: stepOrder,
+        matchedRuleLabel: ruleLabel,
+        assignedByUserId: params.actorUserId,
+        assignedAt: params.now,
+      };
+      runtimeRoutingJson = JSON.stringify(rtObj);
+      positionId = refs[0]?.positionId || null;
+      taskTitle = rtObj.taskTitle;
+      autoHopLogs.push({
+        fromStepOrder: stepOrder,
+        toPositionId: positionId,
+        comment: `مسیریابی خودکار بر اساس فیلد (${ruleLabel})`,
+      });
+      break;
+    }
+
+    // Target is STEP / NEXT_STEP / CUSTOM_STEP
+    let nextOrd = stepOrder + 1;
+    if (matchedRule && matchedRule.targetKind === 'STEP' && matchedRule.targetStepOrder) {
+      nextOrd = Number(matchedRule.targetStepOrder);
+    } else if (!matchedRule && targetKind === 'CUSTOM_STEP' && cfg.conditionalFallbackStepOrder) {
+      nextOrd = Number(cfg.conditionalFallbackStepOrder);
+    }
+
+    if (nextOrd > params.steps.length) {
+      status = 'APPROVED';
+      majorityResult = 'APPROVED';
+      positionId = null;
+      taskTitle = null;
+      runtimeRoutingJson = null;
+      autoHopLogs.push({
+        fromStepOrder: stepOrder,
+        toPositionId: null,
+        comment: `مسیریابی خودکار بر اساس فیلد (${ruleLabel}): تایید نهایی`,
+      });
+      break;
+    }
+
+    const nextStepRow = params.steps.find((s) => Number(s.stepOrder) === nextOrd);
+    if (!nextStepRow) break;
+    const nextCfg = parseStepConfig(nextStepRow.configJson);
+    const nextPosIds = parseStepPositionIds(nextStepRow);
+    stepOrder = nextOrd;
+    positionId = nextCfg?.assigneeMode === 'CREATOR' ? null : (nextPosIds[0] || nextStepRow.positionId || null);
+    taskTitle = matchedRule?.customTaskTitle?.trim() || nextCfg?.taskTitle || nextStepRow.title || null;
+    runtimeRoutingJson = null;
+    autoHopLogs.push({
+      fromStepOrder: Number(stepRow.stepOrder),
+      toPositionId: positionId,
+      comment: `مسیریابی خودکار بر اساس فیلد (${ruleLabel}) ← گام ${stepOrder}: ${nextStepRow.title}`,
+    });
+  }
+
+  return { status, majorityResult, stepOrder, positionId, taskTitle, runtimeRoutingJson, autoHopLogs };
+}
+
 function resolveAssigneesForStepPositions(
   positionIds: string[],
   structureId: string | null | undefined,
@@ -2693,9 +2979,14 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
     const currentStep = isCreatorRevisionTurn
       ? null
       : steps.find((s) => s.stepOrder === stepOrderNum) || null;
-    const isCreatorStepTurn = Boolean(!isCreatorRevisionTurn && currentStep?.config?.assigneeMode === 'CREATOR');
+    const activeCtx = isCompletedOrRejected || isCreatorRevisionTurn
+      ? null
+      : resolveActiveStepContext(prj, currentStep, creatorUserObj, allUsers, structAssignments);
+    const isCreatorStepTurn = Boolean(!isCreatorRevisionTurn && activeCtx?.isCreatorMode);
     const currentPositionIds: string[] = isCreatorRevisionTurn || isCreatorStepTurn
       ? []
+      : activeCtx
+      ? activeCtx.positionIds
       : currentStep
       ? currentStep.positionIds || []
       : prj.currentPositionId
@@ -2724,21 +3015,24 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
 
     const currentAssignees = isCompletedOrRejected
       ? []
-      : isCreatorRevisionTurn || isCreatorStepTurn
+      : isCreatorRevisionTurn
       ? creatorAssignee
         ? [creatorAssignee]
         : []
-      : resolveAssigneesForStepPositions(
-          currentPositionIds,
-          currentStep?.structureId || null,
-          allUsers,
-          structAssignments,
-          posMap,
-          currentStep?.config?.userIds,
-          currentStep?.config?.assigneeMode,
-          creatorUserObj,
-          currentStep?.config?.positionRefs
-        );
+      : activeCtx
+      ? activeCtx.assignees
+      : [];
+
+    const effectiveStepCfgForProgress = activeCtx?.isRuntimeOverride
+      ? {
+          ...(currentStep?.config || {}),
+          approvalMode: 'SINGLE' as const,
+          revisionMode: 'SINGLE' as const,
+          rejectMode: 'SINGLE' as const,
+          voteCollectionMode: 'EARLY_DECIDE' as const,
+          removeFromCartableAfterVote: false,
+        }
+      : currentStep?.config;
 
     const currentStepApprovalProgress =
       isCompletedOrRejected || isCreatorRevisionTurn
@@ -2746,7 +3040,7 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
         : buildStepApprovalProgress(
             prj.id,
             stepOrderNum || 1,
-            currentStep?.config,
+            effectiveStepCfgForProgress,
             currentAssignees,
             currentUser.id,
             canInspectLiveStatus
@@ -2756,15 +3050,15 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
     const expired = isDeadlineExpired(prj.deadline);
 
     const stepCfg = currentStep?.config || {};
-    const shouldLeaveAfterVote = Boolean(
-      stepCfg.removeFromCartableAfterVote ?? (stepCfg.voteCollectionMode === 'WAIT_ALL')
-    );
+    const shouldLeaveAfterVote = activeCtx?.isRuntimeOverride
+      ? false
+      : Boolean(stepCfg.removeFromCartableAfterVote ?? (stepCfg.voteCollectionMode === 'WAIT_ALL'));
     const hasCurrentUserVotedInStep = allStepApprovals.some(
       (sa) => sa.projectId === prj.id && Number(sa.stepOrder) === stepOrderNum && sa.userId === currentUser.id
     );
 
     let isMyWorkflowTurn =
-      Boolean(prj.workflowId && steps.length > 0 && !isCompletedOrRejected) &&
+      Boolean(prj.workflowId && (steps.length > 0 || activeCtx?.isRuntimeOverride) && !isCompletedOrRejected) &&
       (isCreatorRevisionTurn
         ? Boolean(prj.createdById && prj.createdById === currentUser.id)
         : currentAssignees.some((a) => a.id === currentUser.id));
@@ -2788,7 +3082,7 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
       ? null
       : isCreatorRevisionTurn
       ? (prj.currentTaskTitle || 'نیاز به اصلاح')
-      : (prj.currentTaskTitle || currentStep?.config?.taskTitle || currentStep?.title || null);
+      : (activeCtx?.runtimeRouting?.taskTitle || prj.currentTaskTitle || currentStep?.config?.taskTitle || currentStep?.title || null);
 
     const hasParticipatedInRecord = Boolean(
       prj.createdById === currentUser.id ||
@@ -2796,6 +3090,10 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
       logs.some((l) => l.fromUserId === currentUser.id)
     );
     const recordKind = prj.recordKind === 'FORM' ? 'FORM' : 'PROJECT';
+    const dynamicHolderPosLabel =
+      activeCtx?.isRuntimeOverride && activeCtx.runtimeRouting?.mode === 'USERS'
+        ? activeCtx.assignees.map((a) => a.name).join('، ') || 'کاربر انتخاب‌شده'
+        : null;
 
     return {
       projectId: prj.id,
@@ -2821,7 +3119,7 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
         : currentStep?.title || '',
       currentTaskTitle: effectiveTaskTitle,
       currentStepActionType: isCreatorRevisionTurn ? 'CREATOR_REVISION' : currentStep?.actionType || '',
-      currentStructureId: currentStep?.structureId || null,
+      currentStructureId: activeCtx?.structureId ?? currentStep?.structureId ?? null,
       currentStructureTitle: currentStep?.structureTitle || null,
       currentPositionId: isCreatorRevisionTurn || isCreatorStepTurn ? null : prj.currentPositionId || currentPositionIds[0] || null,
       currentPositionIds,
@@ -2830,12 +3128,15 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
         ? `ثبت‌کننده (${effectiveTaskTitle || 'نیاز به اصلاح'})`
         : isCreatorStepTurn
         ? 'ثبت‌کننده اولیه'
+        : dynamicHolderPosLabel
+        ? dynamicHolderPosLabel
         : currentPositions.length > 0
         ? currentPositions.map((p) => p.title).join('، ')
         : prj.currentPositionTitle || currentStep?.positionTitle || null,
       currentPositionColor: prj.currentPositionColor || currentStep?.positionColor || 'indigo',
       currentAssignees: visibleCurrentAssignees,
       currentStepApprovalProgress,
+      runtimeRouting: activeCtx?.runtimeRouting || null,
       isMyWorkflowTurn,
       _hasParticipated: hasParticipatedInRecord,
       creatorId: prj.createdById || null,
@@ -3277,7 +3578,7 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
   }
 
   const { id: projectId } = req.params;
-  const { action, comment, nextStepOrder, nextPositionId, adminOverride } = req.body;
+  const { action, comment, nextStepOrder, nextPositionId, adminOverride, dynamicTarget } = req.body;
 
   const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId) as any;
   if (!project) {
@@ -3293,6 +3594,7 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
     ORDER BY stepOrder ASC
   `).all(project.workflowId || 'wf-standard') as any[];
 
+  const existingRuntimeRouting = parseRuntimeRouting(project.runtimeRoutingJson);
   const isCreatorRevisionState =
     project.status === 'NEEDS_REVISION' && Number(project.currentStepOrder) === 0;
   const isCreatorUser = Boolean(project.createdById && project.createdById === currentUser.id);
@@ -3301,7 +3603,10 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
     : steps.find((s) => s.stepOrder === (project.currentStepOrder || 1));
   const activeStepConfig = parseStepConfig(activeStep?.configJson);
   const isCreatorAssignedStepTurn = Boolean(
-    !isCreatorRevisionState && activeStepConfig?.assigneeMode === 'CREATOR' && isCreatorUser
+    !isCreatorRevisionState &&
+      ((existingRuntimeRouting?.active && existingRuntimeRouting.mode === 'CREATOR') ||
+        (!existingRuntimeRouting?.active && activeStepConfig?.assigneeMode === 'CREATOR')) &&
+      isCreatorUser
   );
 
   const isFormRecord = project.recordKind === 'FORM';
@@ -3461,17 +3766,16 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
     LEFT JOIN project_structures ps ON sp.structureId = ps.id
   `).all() as Array<{ userId: string; positionId: string; structureId: string; structureTitle?: string }>;
   const creatorUserObj = project.createdById ? allUsers.find((u) => u.id === project.createdById) : null;
-  const stepAssignees = resolveAssigneesForStepPositions(
-    currentPosIds,
-    currentStep?.structureId || null,
-    allUsers,
-    structAssignments,
-    undefined,
-    currentConfig.userIds,
-    currentConfig.assigneeMode,
+  const activeCtx = resolveActiveStepContext(
+    project,
+    currentStep
+      ? { ...currentStep, positionIds: currentPosIds, config: currentConfig }
+      : null,
     creatorUserObj,
-    currentConfig.positionRefs
+    allUsers,
+    structAssignments
   );
+  const stepAssignees = activeCtx.assignees;
 
   const isAssignee = stepAssignees.some((a) => a.id === currentUser.id);
   if (!isAssignee) {
@@ -3585,6 +3889,7 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
     currentConfig.rejectBehavior === 'RECORD_AND_WAIT';
 
   const isMultiUserVotingStep =
+    !activeCtx.isRuntimeOverride &&
     stepAssignees.length > 1 &&
     (approvalMode === 'MAJORITY' ||
       approvalMode === 'ALL' ||
@@ -3821,70 +4126,425 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
 
   let nextTaskTitle: string | null = null;
   let nextMajorityResult = 'PENDING';
+  let nextRuntimeRoutingJson: string | null = null;
+  let dynamicNoteSuffix = '';
+  const extraAutoHopLogs: Array<{ fromStepOrder: number; toPositionId: string | null; comment: string }> = [];
 
-  if (resolvedOutcome === 'APPROVE') {
-    db.prepare('DELETE FROM workflow_step_approvals WHERE projectId = ? AND stepOrder = ?')
-      .run(projectId, currentStepNum);
-
-    const approveTarget = currentConfig.approveTarget;
-    if (approveTarget === 'END_APPROVED') {
+  const applyTargetSelection = (
+    sel: {
+      targetKind: 'STEP' | 'POSITIONS' | 'USERS' | 'CREATOR' | 'END_APPROVED';
+      stepOrder?: number;
+      positionRefs?: Array<{ positionId: string; structureId?: string | null }>;
+      userIds?: string[];
+      taskTitle?: string;
+      customNote?: string;
+      priority?: 'NORMAL' | 'URGENT' | 'IMMEDIATE';
+      afterAction?: 'NEXT_STEP' | 'RETURN_TO_SENDER_STEP' | 'DYNAMIC_CHAIN' | 'END_APPROVED' | 'CUSTOM_STEP';
+      continuationStepOrder?: number;
+    },
+    matchedRuleLabel?: string | null
+  ): { error?: string } => {
+    if (sel.targetKind === 'END_APPROVED') {
       newStatus = 'APPROVED';
       nextMajorityResult = 'APPROVED';
       targetStepOrder = currentStepNum;
       targetPositionId = null;
       nextTaskTitle = null;
-    } else if (
-      approveTarget === 'CUSTOM_STEP' &&
-      currentConfig.onApproveStepOrder &&
-      currentConfig.onApproveStepOrder >= 1 &&
-      currentConfig.onApproveStepOrder <= steps.length
-    ) {
-      targetStepOrder = currentConfig.onApproveStepOrder;
-      const targetStep = steps.find((s) => s.stepOrder === targetStepOrder);
-      const targetCfg = parseStepConfig(targetStep?.configJson);
+      nextRuntimeRoutingJson = null;
+      if (matchedRuleLabel) dynamicNoteSuffix = ` (بر اساس قانون «${matchedRuleLabel}»)`;
+      return {};
+    }
+    if (sel.targetKind === 'STEP') {
+      const ord = Number(sel.stepOrder || 0);
+      if (!ord || ord < 1 || ord > steps.length) {
+        return { error: 'گام مقصد انتخاب‌شده در این گردش کار معتبر نیست.' };
+      }
+      targetStepOrder = ord;
+      const tStep = steps.find((s) => Number(s.stepOrder) === ord);
+      const tCfg = parseStepConfig(tStep?.configJson);
       targetPositionId =
-        targetCfg.assigneeMode === 'CREATOR'
-          ? null
-          : (nextPositionId || parseStepPositionIds(targetStep)[0] || null);
-      nextTaskTitle = targetCfg.taskTitle || targetStep?.title || null;
+        tCfg.assigneeMode === 'CREATOR' ? null : (parseStepPositionIds(tStep)[0] || null);
+      nextTaskTitle = sel.taskTitle?.trim() || tCfg.taskTitle || tStep?.title || null;
       newStatus = 'IN_REVIEW';
       nextMajorityResult = 'PENDING';
+      nextRuntimeRoutingJson = null;
+      if (matchedRuleLabel) {
+        dynamicNoteSuffix = ` (مسیریابی شرطی «${matchedRuleLabel}» ← گام ${ord})`;
+      } else {
+        dynamicNoteSuffix = ` (ارجاع مستقیم به گام ${ord}: ${tStep?.title || ''})`;
+      }
+      return {};
+    }
+
+    const cleanRefs = normalizeStepPositionRefs([], null, sel.positionRefs);
+    const cleanUserIds = Array.isArray(sel.userIds)
+      ? Array.from(new Set(sel.userIds.filter((uid) => typeof uid === 'string' && uid.trim())))
+      : [];
+    if (sel.targetKind === 'POSITIONS' && cleanRefs.length === 0 && cleanUserIds.length === 0) {
+      return { error: 'حداقل یک سمت سازمانی مقصد را انتخاب کنید.' };
+    }
+    if (sel.targetKind === 'USERS' && cleanUserIds.length === 0 && cleanRefs.length === 0) {
+      return { error: 'حداقل یک کاربر مقصد را انتخاب کنید.' };
+    }
+
+    const rtMode =
+      sel.targetKind === 'CREATOR'
+        ? 'CREATOR'
+        : cleanRefs.length > 0 && cleanUserIds.length > 0
+        ? 'HYBRID'
+        : cleanUserIds.length > 0
+        ? 'USERS'
+        : 'POSITIONS';
+
+    const resolvedAfterAction =
+      sel.afterAction ||
+      currentConfig.dynamicRouting?.defaultAfterAction ||
+      'NEXT_STEP';
+
+    const rtObj = {
+      active: true,
+      mode: rtMode,
+      positionRefs: rtMode === 'CREATOR' ? [] : cleanRefs,
+      userIds: rtMode === 'CREATOR' ? [] : cleanUserIds,
+      taskTitle: sel.taskTitle?.trim() || (rtMode === 'CREATOR' ? 'ارسال به ثبت‌کننده اولیه' : 'بررسی ارجاع پویا'),
+      customNote: sel.customNote?.trim() || null,
+      priority: sel.priority || 'NORMAL',
+      afterAction: resolvedAfterAction,
+      continuationStepOrder: sel.continuationStepOrder || null,
+      returnToStepOrder: currentStepNum,
+      matchedRuleLabel: matchedRuleLabel || null,
+      assignedByUserId: currentUser.id,
+      assignedByName: currentUser.name,
+      assignedAt: now,
+    };
+
+    newStatus = 'IN_REVIEW';
+    nextMajorityResult = 'PENDING';
+    targetStepOrder = currentStepNum;
+    targetPositionId = rtMode === 'CREATOR' ? null : (cleanRefs[0]?.positionId || null);
+    nextTaskTitle = rtObj.taskTitle;
+    nextRuntimeRoutingJson = JSON.stringify(rtObj);
+
+    const posNames = cleanRefs
+      .map((r) => (db.prepare('SELECT title FROM positions WHERE id = ?').get(r.positionId) as any)?.title)
+      .filter(Boolean);
+    const userNames = cleanUserIds
+      .map((uid) => allUsers.find((u) => u.id === uid)?.name)
+      .filter(Boolean);
+    const destDesc =
+      rtMode === 'CREATOR'
+        ? 'ثبت‌کننده اولیه'
+        : [...posNames, ...userNames].join('، ') || 'سمت/کاربر منتخب';
+    dynamicNoteSuffix = matchedRuleLabel
+      ? ` (بر اساس قانون «${matchedRuleLabel}» ← ${destDesc})`
+      : ` (ارجاع پویا به: ${destDesc})`;
+    return {};
+  };
+
+  if (resolvedOutcome === 'APPROVE') {
+    db.prepare('DELETE FROM workflow_step_approvals WHERE projectId = ? AND stepOrder = ?')
+      .run(projectId, currentStepNum);
+
+    // 1) Check if currently inside a dynamic runtime routing hop
+    if (existingRuntimeRouting?.active) {
+      const canChain = existingRuntimeRouting.afterAction === 'DYNAMIC_CHAIN' || Boolean(adminOverride);
+      if (dynamicTarget && canChain) {
+        const errRes = applyTargetSelection(dynamicTarget);
+        if (errRes.error) return res.status(400).json({ error: errRes.error });
+      } else {
+        const afterAct = existingRuntimeRouting.afterAction || 'NEXT_STEP';
+        if (afterAct === 'RETURN_TO_SENDER_STEP') {
+          const senderOrd = Math.min(
+            Math.max(1, steps.length),
+            Math.max(1, Number(existingRuntimeRouting.returnToStepOrder || currentStepNum))
+          );
+          targetStepOrder = senderOrd;
+          const senderStep = steps.find((s) => Number(s.stepOrder) === senderOrd);
+          const senderCfg = parseStepConfig(senderStep?.configJson);
+          targetPositionId =
+            senderCfg.assigneeMode === 'CREATOR' ? null : (parseStepPositionIds(senderStep)[0] || null);
+          nextTaskTitle = senderCfg.taskTitle || senderStep?.title || null;
+          newStatus = 'IN_REVIEW';
+          nextMajorityResult = 'PENDING';
+          nextRuntimeRoutingJson = null;
+          dynamicNoteSuffix = ` (بازگشت نتیجه بررسی به گام ${senderOrd}: ${senderStep?.title || ''})`;
+        } else if (afterAct === 'END_APPROVED') {
+          newStatus = 'APPROVED';
+          nextMajorityResult = 'APPROVED';
+          targetStepOrder = currentStepNum;
+          targetPositionId = null;
+          nextTaskTitle = null;
+          nextRuntimeRoutingJson = null;
+        } else {
+          const contOrd =
+            afterAct === 'CUSTOM_STEP' && existingRuntimeRouting.continuationStepOrder
+              ? Number(existingRuntimeRouting.continuationStepOrder)
+              : currentStepNum + 1;
+          if (contOrd > steps.length || steps.length === 0) {
+            newStatus = 'APPROVED';
+            nextMajorityResult = 'APPROVED';
+            targetStepOrder = currentStepNum;
+            targetPositionId = null;
+            nextTaskTitle = null;
+            nextRuntimeRoutingJson = null;
+          } else {
+            targetStepOrder = Math.max(1, contOrd);
+            const nextStep = steps.find((s) => Number(s.stepOrder) === targetStepOrder);
+            const nextCfg = parseStepConfig(nextStep?.configJson);
+            targetPositionId =
+              nextCfg.assigneeMode === 'CREATOR' ? null : (parseStepPositionIds(nextStep)[0] || null);
+            nextTaskTitle = nextCfg.taskTitle || nextStep?.title || null;
+            newStatus = 'IN_REVIEW';
+            nextMajorityResult = 'PENDING';
+            nextRuntimeRoutingJson = null;
+          }
+        }
+      }
+    } else if (
+      currentConfig.approveTarget === 'DYNAMIC_PICKER' ||
+      (currentConfig.allowDynamicTargetOverride && dynamicTarget)
+    ) {
+      if (!dynamicTarget) {
+        return res.status(400).json({
+          error: 'لطفاً سمت سازمانی، کاربر یا مرحله مقصد بعدی را برای ارسال به کارتابل انتخاب کنید.',
+        });
+      }
+      if (currentConfig.approveTarget === 'DYNAMIC_PICKER' && !adminOverride) {
+        const dynCfg = currentConfig.dynamicRouting || { targetScope: 'BOTH_STEPS_AND_POSITIONS' };
+        if (dynamicTarget.targetKind === 'END_APPROVED' && dynCfg.allowEndApproved === false) {
+          return res.status(400).json({ error: 'تصویب نهایی مستقیم در تنظیمات این گام مجاز نشده است.' });
+        }
+        if (dynamicTarget.targetKind === 'CREATOR' && dynCfg.allowCreatorTarget === false) {
+          return res.status(400).json({ error: 'ارجاع به ثبت‌کننده در تنظیمات این گام مجاز نشده است.' });
+        }
+        if (
+          dynamicTarget.targetKind === 'USERS' &&
+          (dynCfg.allowPickUsers === false || dynCfg.targetScope === 'WORKFLOW_STEPS')
+        ) {
+          return res.status(400).json({ error: 'انتخاب مستقیم کاربر خاص در تنظیمات این گام مجاز نیست.' });
+        }
+        if (dynamicTarget.targetKind === 'POSITIONS' && dynCfg.targetScope === 'WORKFLOW_STEPS') {
+          return res.status(400).json({ error: 'در این گام فقط انتخاب گام‌های گردش کار مجاز است.' });
+        }
+        if (
+          dynamicTarget.targetKind === 'STEP' &&
+          (dynCfg.targetScope === 'ANY_POSITION' || dynCfg.targetScope === 'ALLOWED_POSITIONS')
+        ) {
+          return res.status(400).json({ error: 'در این گام انتخاب گام گردش کار مجاز نیست؛ لطفاً سمت سازمانی انتخاب کنید.' });
+        }
+        if (dynCfg.allowMultipleTargets === false) {
+          const pickedPosCount = Array.isArray(dynamicTarget.positionRefs) ? dynamicTarget.positionRefs.length : 0;
+          const pickedUsrCount = Array.isArray(dynamicTarget.userIds) ? dynamicTarget.userIds.length : 0;
+          if (pickedPosCount > 1 || pickedUsrCount > 1) {
+            return res.status(400).json({ error: 'در این گام امکان انتخاب بیش از یک مقصد به‌صورت هم‌زمان وجود ندارد.' });
+          }
+        }
+        if (
+          dynamicTarget.targetKind === 'STEP' &&
+          dynCfg.targetScope === 'WORKFLOW_STEPS' &&
+          Array.isArray(dynCfg.allowedStepOrders) &&
+          dynCfg.allowedStepOrders.length > 0 &&
+          !dynCfg.allowedStepOrders.includes(Number(dynamicTarget.stepOrder))
+        ) {
+          return res.status(400).json({ error: 'گام انتخاب‌شده در فهرست گام‌های مجاز این مرحله نیست.' });
+        }
+        if (
+          dynamicTarget.targetKind === 'POSITIONS' &&
+          dynCfg.targetScope === 'ALLOWED_POSITIONS' &&
+          Array.isArray(dynCfg.allowedPositionRefs) &&
+          dynCfg.allowedPositionRefs.length > 0
+        ) {
+          const pickedRefs = normalizeStepPositionRefs([], null, dynamicTarget.positionRefs);
+          const allAllowed = pickedRefs.every((pr) =>
+            dynCfg.allowedPositionRefs!.some(
+              (ar: any) =>
+                ar.positionId === pr.positionId &&
+                (!ar.structureId || ar.structureId === pr.structureId)
+            )
+          );
+          if (!allAllowed) {
+            return res.status(400).json({ error: 'سمت انتخاب‌شده خارج از فهرست سمت‌های مجاز این مرحله است.' });
+          }
+        }
+      }
+      const errRes = applyTargetSelection(dynamicTarget);
+      if (errRes.error) return res.status(400).json({ error: errRes.error });
+    } else if (currentConfig.approveTarget === 'CONDITIONAL_RULES') {
+      const evalRecord = buildConditionEvalRecord(project);
+      const matchedRule = findMatchingWorkflowFieldRule(evalRecord, currentConfig.fieldRoutingRules);
+
+      if (matchedRule) {
+        if (matchedRule.targetKind === 'DYNAMIC_PICKER') {
+          if (!dynamicTarget) {
+            return res.status(400).json({
+              error: `بر اساس قانون «${matchedRule.label}»، باید سمت یا مرحله مقصد بعدی را انتخاب کنید.`,
+            });
+          }
+          const errRes = applyTargetSelection(dynamicTarget, matchedRule.label);
+          if (errRes.error) return res.status(400).json({ error: errRes.error });
+        } else {
+          const errRes = applyTargetSelection(
+            {
+              targetKind: matchedRule.targetKind,
+              stepOrder: matchedRule.targetStepOrder,
+              positionRefs: matchedRule.targetPositionRefs,
+              userIds: matchedRule.targetUserIds,
+              taskTitle: matchedRule.customTaskTitle,
+              afterAction: matchedRule.afterAction,
+              continuationStepOrder: matchedRule.continuationStepOrder || undefined,
+            },
+            matchedRule.label
+          );
+          if (errRes.error) return res.status(400).json({ error: errRes.error });
+        }
+      } else {
+        // Fallback path when no rule matched
+        const fbTarget = currentConfig.conditionalFallbackTarget || 'NEXT_STEP';
+        if (fbTarget === 'DYNAMIC_PICKER') {
+          if (!dynamicTarget) {
+            return res.status(400).json({
+              error: 'هیچ‌یک از شرط‌ها برقرار نبود؛ لطفاً مقصد بعدی را به‌صورت دستی انتخاب کنید.',
+            });
+          }
+          const errRes = applyTargetSelection(dynamicTarget, 'مسیر پیش‌فرض');
+          if (errRes.error) return res.status(400).json({ error: errRes.error });
+        } else if (fbTarget === 'POSITIONS') {
+          const errRes = applyTargetSelection(
+            {
+              targetKind: 'POSITIONS',
+              positionRefs: currentConfig.conditionalFallbackPositionRefs || [],
+              afterAction: currentConfig.conditionalFallbackAfterAction || 'NEXT_STEP',
+            },
+            'مسیر پیش‌فرض'
+          );
+          if (errRes.error) return res.status(400).json({ error: errRes.error });
+        } else if (fbTarget === 'END_APPROVED') {
+          newStatus = 'APPROVED';
+          nextMajorityResult = 'APPROVED';
+          targetStepOrder = currentStepNum;
+          targetPositionId = null;
+          nextTaskTitle = null;
+          nextRuntimeRoutingJson = null;
+        } else if (fbTarget === 'CUSTOM_STEP' && currentConfig.conditionalFallbackStepOrder) {
+          const errRes = applyTargetSelection(
+            { targetKind: 'STEP', stepOrder: currentConfig.conditionalFallbackStepOrder },
+            'مسیر پیش‌فرض'
+          );
+          if (errRes.error) return res.status(400).json({ error: errRes.error });
+        } else {
+          const isCurrentlyLastStep = steps.length === 0 || currentStepNum >= steps.length;
+          if (isCurrentlyLastStep) {
+            newStatus = 'APPROVED';
+            nextMajorityResult = 'APPROVED';
+            targetStepOrder = currentStepNum;
+            targetPositionId = null;
+            nextTaskTitle = null;
+            nextRuntimeRoutingJson = null;
+          } else {
+            const errRes = applyTargetSelection({ targetKind: 'STEP', stepOrder: currentStepNum + 1 });
+            if (errRes.error) return res.status(400).json({ error: errRes.error });
+          }
+        }
+      }
     } else {
-      const isCurrentlyLastStep = steps.length === 0 || currentStepNum >= steps.length;
-      if (nextStepOrder) {
-        targetStepOrder = nextStepOrder;
+      const approveTarget = currentConfig.approveTarget;
+      if (approveTarget === 'END_APPROVED') {
+        newStatus = 'APPROVED';
+        nextMajorityResult = 'APPROVED';
+        targetStepOrder = currentStepNum;
+        targetPositionId = null;
+        nextTaskTitle = null;
+        nextRuntimeRoutingJson = null;
       } else if (
+        approveTarget === 'CUSTOM_STEP' &&
         currentConfig.onApproveStepOrder &&
         currentConfig.onApproveStepOrder >= 1 &&
         currentConfig.onApproveStepOrder <= steps.length
       ) {
         targetStepOrder = currentConfig.onApproveStepOrder;
-      } else {
-        targetStepOrder = Math.min(Math.max(1, steps.length), currentStepNum + 1);
-      }
-
-      if (isCurrentlyLastStep && targetStepOrder >= Math.max(1, steps.length)) {
-        newStatus = 'APPROVED';
-        nextMajorityResult = 'APPROVED';
-        targetPositionId = null;
-        nextTaskTitle = null;
-      } else {
         const targetStep = steps.find((s) => s.stepOrder === targetStepOrder);
         const targetCfg = parseStepConfig(targetStep?.configJson);
-        const targetPosIds = parseStepPositionIds(targetStep);
         targetPositionId =
           targetCfg.assigneeMode === 'CREATOR'
             ? null
-            : (nextPositionId || targetPosIds[0] || null);
+            : (nextPositionId || parseStepPositionIds(targetStep)[0] || null);
         nextTaskTitle = targetCfg.taskTitle || targetStep?.title || null;
         newStatus = 'IN_REVIEW';
         nextMajorityResult = 'PENDING';
+        nextRuntimeRoutingJson = null;
+      } else {
+        const isCurrentlyLastStep = steps.length === 0 || currentStepNum >= steps.length;
+        if (nextStepOrder) {
+          targetStepOrder = nextStepOrder;
+        } else if (
+          currentConfig.onApproveStepOrder &&
+          currentConfig.onApproveStepOrder >= 1 &&
+          currentConfig.onApproveStepOrder <= steps.length
+        ) {
+          targetStepOrder = currentConfig.onApproveStepOrder;
+        } else {
+          targetStepOrder = Math.min(Math.max(1, steps.length), currentStepNum + 1);
+        }
+
+        if (isCurrentlyLastStep && targetStepOrder >= Math.max(1, steps.length)) {
+          newStatus = 'APPROVED';
+          nextMajorityResult = 'APPROVED';
+          targetPositionId = null;
+          nextTaskTitle = null;
+          nextRuntimeRoutingJson = null;
+        } else {
+          const targetStep = steps.find((s) => s.stepOrder === targetStepOrder);
+          const targetCfg = parseStepConfig(targetStep?.configJson);
+          const targetPosIds = parseStepPositionIds(targetStep);
+          targetPositionId =
+            targetCfg.assigneeMode === 'CREATOR'
+              ? null
+              : (nextPositionId || targetPosIds[0] || null);
+          nextTaskTitle = targetCfg.taskTitle || targetStep?.title || null;
+          newStatus = 'IN_REVIEW';
+          nextMajorityResult = 'PENDING';
+          nextRuntimeRoutingJson = null;
+        }
       }
     }
+
+    // If landed on a workflow step (not runtime dynamic override), apply autoRouteOnEnter if configured
+    if (newStatus === 'IN_REVIEW' && !nextRuntimeRoutingJson && targetStepOrder >= 1) {
+      const autoRes = resolveRuntimeOrStepAutoRouteOnEnter({
+        project,
+        steps,
+        initialStepOrder: targetStepOrder,
+        initialPositionId: targetPositionId,
+        initialTaskTitle: nextTaskTitle,
+        initialStatus: newStatus,
+        initialMajorityResult: nextMajorityResult,
+        actorUserId: currentUser.id,
+        now,
+      });
+      newStatus = autoRes.status;
+      nextMajorityResult = autoRes.majorityResult;
+      targetStepOrder = autoRes.stepOrder;
+      targetPositionId = autoRes.positionId;
+      nextTaskTitle = autoRes.taskTitle;
+      nextRuntimeRoutingJson = autoRes.runtimeRoutingJson;
+      extraAutoHopLogs.push(...autoRes.autoHopLogs);
+    }
   } else if (resolvedOutcome === 'REVISION') {
+    nextRuntimeRoutingJson = null;
     const revRule = currentConfig.onRevisionAction || currentConfig.onRejectAction || 'RETURN_PREV';
     const revStepOrder = currentConfig.onRevisionStepOrder ?? currentConfig.onRejectStepOrder;
-    if (revRule === 'REJECT_PROJECT') {
+    if (existingRuntimeRouting?.active && revRule === 'RETURN_PREV' && existingRuntimeRouting.returnToStepOrder) {
+      newStatus = 'NEEDS_REVISION';
+      nextMajorityResult = 'NEEDS_REVISION';
+      targetStepOrder = Math.min(steps.length, Math.max(1, Number(existingRuntimeRouting.returnToStepOrder)));
+      const targetStep = steps.find((s) => s.stepOrder === targetStepOrder);
+      const targetCfg = parseStepConfig(targetStep?.configJson);
+      targetPositionId =
+        targetCfg.assigneeMode === 'CREATOR' ? null : (parseStepPositionIds(targetStep)[0] || null);
+      nextTaskTitle = targetCfg.taskTitle || targetStep?.title || null;
+      db.prepare('DELETE FROM workflow_step_approvals WHERE projectId = ? AND stepOrder >= ?')
+        .run(projectId, targetStepOrder);
+    } else if (revRule === 'REJECT_PROJECT') {
       db.prepare('DELETE FROM workflow_step_approvals WHERE projectId = ?').run(projectId);
       newStatus = 'REJECTED';
       nextMajorityResult = 'REJECTED';
@@ -3935,6 +4595,7 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
     }
   } else {
     // REJECT
+    nextRuntimeRoutingJson = null;
     const rejectRule =
       currentConfig.onRevisionAction !== undefined
         ? currentConfig.onRejectAction || 'REJECT_PROJECT'
@@ -4004,19 +4665,20 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
   let logComment = '';
   if (multiUserVoteInserted) {
     if (newStatus === 'APPROVED') {
-      logComment = `نتیجه نهایی دروازه تصمیم‌گیری مرحله «${stepTitleTxt}»: تایید اکثریت / تصویب نهایی`;
+      logComment = `نتیجه نهایی دروازه تصمیم‌گیری مرحله «${stepTitleTxt}»: تایید اکثریت / تصویب نهایی${dynamicNoteSuffix}`;
     } else if (newStatus === 'REJECTED') {
       logComment = `نتیجه نهایی دروازه تصمیم‌گیری مرحله «${stepTitleTxt}»: رد اکثریت / مختومه شدن طرح`;
     } else if (targetStepOrder === 0) {
       logComment = `نتیجه نهایی دروازه تصمیم‌گیری مرحله «${stepTitleTxt}»: ارسال به کارتابل ثبت‌کننده با عنوان «${nextTaskTitle || 'نیاز به اصلاح'}»`;
     } else {
-      logComment = `نتیجه نهایی دروازه تصمیم‌گیری مرحله «${stepTitleTxt}»: ارجاع به گام ${targetStepOrder}`;
+      logComment = `نتیجه نهایی دروازه تصمیم‌گیری مرحله «${stepTitleTxt}»: ارجاع به گام ${targetStepOrder}${dynamicNoteSuffix}`;
     }
   } else if (effectiveAction === 'NEEDS_REVISION' && targetStepOrder === 0) {
     const revBanner = `ارسال به کارتابل ثبت‌کننده با عنوان «${nextTaskTitle || 'نیاز به اصلاح'}»`;
     logComment = comment ? `${comment} (${revBanner})` : revBanner;
   } else {
-    logComment = comment || (customStepBtnLabel ? `اقدام «${customStepBtnLabel}» ثبت شد` : '');
+    const baseMsg = comment || (customStepBtnLabel ? `اقدام «${customStepBtnLabel}» ثبت شد` : 'تایید و ارجاع');
+    logComment = dynamicNoteSuffix ? `${baseMsg}${dynamicNoteSuffix}` : (comment || (customStepBtnLabel ? `اقدام «${customStepBtnLabel}» ثبت شد` : ''));
   }
 
   const finalLogTime = multiUserVoteInserted
@@ -4037,12 +4699,28 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
     finalLogTime
   );
 
+  for (let i = 0; i < extraAutoHopLogs.length; i++) {
+    const hLog = extraAutoHopLogs[i];
+    db.prepare(`
+      INSERT INTO workflow_logs (id, projectId, stepOrder, fromUserId, toPositionId, action, comment, createdAt)
+      VALUES (?, ?, ?, ?, ?, 'FORWARD', ?, ?)
+    `).run(
+      `log-${randomUUID().substring(0, 8)}`,
+      projectId,
+      hLog.fromStepOrder,
+      currentUser.id,
+      hLog.toPositionId,
+      hLog.comment,
+      new Date(Date.now() + 3 + i).toISOString()
+    );
+  }
+
   db.prepare(`
     UPDATE projects
     SET currentStepOrder = ?, currentPositionId = ?, currentTaskTitle = ?,
-        status = ?, majorityResult = ?, updatedAt = ?
+        status = ?, majorityResult = ?, runtimeRoutingJson = ?, updatedAt = ?
     WHERE id = ?
-  `).run(targetStepOrder, targetPositionId, nextTaskTitle, newStatus, nextMajorityResult, finalLogTime, projectId);
+  `).run(targetStepOrder, targetPositionId, nextTaskTitle, newStatus, nextMajorityResult, nextRuntimeRoutingJson, finalLogTime, projectId);
 
   // Send group notification to chat
   const actionText =
@@ -5891,28 +6569,6 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
     const currentStepObj = isCreatorRevisionTurn
       ? undefined
       : prjSteps.find((s) => s.stepOrder === stepOrderNum);
-    const isCurrentStepCreatorMode = Boolean(
-      !isCreatorRevisionTurn && currentStepObj?.config?.assigneeMode === 'CREATOR'
-    );
-    const currentPositionIds: string[] = isCreatorRevisionTurn || isCurrentStepCreatorMode
-      ? []
-      : currentStepObj
-      ? currentStepObj.positionIds
-      : prj.currentPositionId
-      ? [prj.currentPositionId]
-      : [];
-    const currentPositions = currentPositionIds
-      .map((pid) => posMap.get(pid))
-      .filter((p): p is { id: string; title: string; color?: string } => Boolean(p));
-
-    const currentPositionTitle = isCreatorRevisionTurn
-      ? `ثبت‌کننده پروژه (${prj.currentTaskTitle || 'نیاز به اصلاح'})`
-      : isCurrentStepCreatorMode
-      ? 'ثبت‌کننده اولیه پروژه'
-      : currentPositions.length > 0
-      ? currentPositions.map((p) => p.title).join('، ')
-      : prj.currentPositionTitle || currentStepObj?.positionTitle || '';
-
     const creatorAssignee = creatorUserObj
       ? {
           id: creatorUserObj.id,
@@ -5926,23 +6582,41 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
         }
       : null;
 
+    const activeCtx = isCreatorRevisionTurn
+      ? null
+      : resolveActiveStepContext(prj, currentStepObj, creatorUserObj, allUsers, allStructAssignments, posMap);
+    const isCurrentStepCreatorMode = Boolean(!isCreatorRevisionTurn && activeCtx?.isCreatorMode);
+    const currentPositionIds: string[] = isCreatorRevisionTurn || isCurrentStepCreatorMode
+      ? []
+      : activeCtx?.positionIds || [];
+    const currentPositions = currentPositionIds
+      .map((pid) => posMap.get(pid))
+      .filter((p): p is { id: string; title: string; color?: string } => Boolean(p));
+
     const currentAssignees = isCompletedOrRejected
       ? []
       : isCreatorRevisionTurn
       ? creatorAssignee
         ? [creatorAssignee]
         : []
-      : resolveAssigneesForStepPositions(
-          currentPositionIds,
-          currentStepObj?.structureId || null,
-          allUsers,
-          allStructAssignments,
-          posMap,
-          currentStepObj?.config?.userIds,
-          currentStepObj?.config?.assigneeMode,
-          creatorUserObj,
-          currentStepObj?.config?.positionRefs
-        );
+      : activeCtx?.assignees || [];
+
+    const dynamicHolderPosLabel =
+      activeCtx?.isRuntimeOverride && currentPositions.length === 0 && currentAssignees.length > 0
+        ? `ارجاع پویا به: ${currentAssignees.map((a) => a.name).join('، ')}`
+        : null;
+
+    const currentPositionTitle = isCreatorRevisionTurn
+      ? `ثبت‌کننده پروژه (${prj.currentTaskTitle || 'نیاز به اصلاح'})`
+      : isCurrentStepCreatorMode
+      ? 'ثبت‌کننده اولیه پروژه'
+      : currentPositions.length > 0
+      ? currentPositions.map((p) => p.title).join('، ')
+      : dynamicHolderPosLabel || prj.currentPositionTitle || currentStepObj?.positionTitle || '';
+
+    const effectiveStepCfgForProgress = activeCtx?.isRuntimeOverride
+      ? { ...(currentStepObj?.config || {}), approvalMode: 'SINGLE', voteCollectionMode: 'EARLY_DECIDE', removeFromCartableAfterVote: false }
+      : currentStepObj?.config;
 
     const currentStepApprovalProgress =
       isCompletedOrRejected || isCreatorRevisionTurn
@@ -5950,7 +6624,7 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
         : buildStepApprovalProgress(
             prj.id,
             stepOrderNum || 1,
-            currentStepObj?.config,
+            effectiveStepCfgForProgress,
             currentAssignees,
             currentUser.id,
             canInspectLiveStatus
@@ -5967,11 +6641,9 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
           assignees: (st.assignees || []).filter((a: any) => a.id === currentUser.id),
         }));
 
-    const activeRefs = normalizeStepPositionRefs(
-      currentPositionIds,
-      currentStepObj?.structureId || null,
-      currentStepObj?.config?.positionRefs
-    );
+    const activeRefs = isCreatorRevisionTurn
+      ? []
+      : activeCtx?.positionRefs || [];
     const isStructPosMatch = Boolean(
       !isCompletedOrRejected &&
       !isCreatorRevisionTurn &&
@@ -5986,8 +6658,8 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
     const isExplicitUserMatch = Boolean(
       !isCompletedOrRejected &&
       !isCreatorRevisionTurn &&
-      Array.isArray(currentStepObj?.config?.userIds) &&
-      currentStepObj.config.userIds.includes(currentUser.id)
+      Array.isArray(activeCtx?.userIds) &&
+      activeCtx!.userIds.includes(currentUser.id)
     );
     const isCreatorStepMatch = Boolean(
       !isCompletedOrRejected &&
@@ -6004,9 +6676,9 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
         : isCreatorStepMatch || isStructPosMatch || isExplicitUserMatch);
 
     const stepVoteCollMode = currentStepObj?.config?.voteCollectionMode || 'EARLY_DECIDE';
-    const stepLeaveAfterVote = Boolean(
-      currentStepObj?.config?.removeFromCartableAfterVote ?? (stepVoteCollMode === 'WAIT_ALL')
-    );
+    const stepLeaveAfterVote = activeCtx?.isRuntimeOverride
+      ? false
+      : Boolean(currentStepObj?.config?.removeFromCartableAfterVote ?? (stepVoteCollMode === 'WAIT_ALL'));
     if (
       isMyWorkflowTurn &&
       !isCreatorRevisionTurn &&
@@ -6020,7 +6692,7 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
       ? null
       : isCreatorRevisionTurn
       ? (prj.currentTaskTitle || 'نیاز به اصلاح')
-      : (prj.currentTaskTitle || currentStepObj?.config?.taskTitle || currentStepObj?.title || null);
+      : (activeCtx?.runtimeRouting?.taskTitle || prj.currentTaskTitle || currentStepObj?.config?.taskTitle || currentStepObj?.title || null);
 
     // Accurate deduplicated participant count across ALL positions + explicit users in all workflow steps
     const workflowParticipantIds = new Set<string>();
@@ -6105,6 +6777,7 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
         currentTaskTitle: resolvedTaskTitle,
         currentAssignees: visibleCurrentAssignees,
         currentStepApprovalProgress,
+        runtimeRouting: activeCtx?.runtimeRouting || null,
         deliveryDate: prj.deliveryDate || '',
         isDeadlineExpired: expired,
         isMyWorkflowTurn,
@@ -6140,6 +6813,7 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
         currentTaskTitle: resolvedTaskTitle,
         currentAssignees: visibleCurrentAssignees,
         currentStepApprovalProgress,
+        runtimeRouting: activeCtx?.runtimeRouting || null,
         deliveryDate: prj.deliveryDate || '',
         isDeadlineExpired: expired,
         isMyWorkflowTurn,
@@ -6330,26 +7004,50 @@ apiRouter.post('/projects', (req: Request, res: Response) => {
   const initialStatus = requestedStatus === 'APPROVED' ? 'APPROVED' : 'IN_REVIEW';
   const initialMajorityResult = initialStatus === 'APPROVED' ? 'APPROVED' : 'PENDING';
 
-  // Find first step position & task title of this workflow
-  const firstStep = db.prepare(
-    'SELECT title, positionId, positionIdsJson, configJson FROM workflow_steps WHERE workflowId = ? ORDER BY stepOrder ASC LIMIT 1'
-  ).get(targetWorkflowId) as any;
+  const wfSteps = db
+    .prepare('SELECT * FROM workflow_steps WHERE workflowId = ? ORDER BY stepOrder ASC')
+    .all(targetWorkflowId) as any[];
+  const firstStep = wfSteps[0];
   const firstStepCfg = parseStepConfig(firstStep?.configJson);
   const firstStepPosIds = parseStepPositionIds(firstStep);
-  const initialPositionId =
+  const baseInitialPositionId =
     initialStatus === 'APPROVED' || firstStepCfg.assigneeMode === 'CREATOR'
       ? null
       : (firstStepPosIds[0] || firstStep?.positionId || null);
-  const initialTaskTitle =
+  const baseInitialTaskTitle =
     initialStatus === 'APPROVED' ? null : (firstStepCfg.taskTitle || firstStep?.title || null);
+
+  const entryRouting = resolveRuntimeOrStepAutoRouteOnEnter({
+    project: {
+      title: title.trim(),
+      description: description || '',
+      productionType: resolvedProductionType,
+      projectTypeId: resolvedProjectTypeId,
+      recordKind: 'PROJECT',
+      location: location || '',
+      budgetEstimated: budgetEstimated || '',
+      deadline: deadline || '',
+      deliveryDate: deliveryDate || '',
+      createdById: currentUser.id,
+      requirementsJson: JSON.stringify(requirements || {}),
+    },
+    steps: wfSteps,
+    initialStepOrder: 1,
+    initialPositionId: baseInitialPositionId,
+    initialTaskTitle: baseInitialTaskTitle,
+    initialStatus,
+    initialMajorityResult,
+    actorUserId: currentUser.id,
+    now,
+  });
 
   try {
     db.prepare(`
       INSERT INTO projects (
         id, title, code, description, productionType, projectTypeId, location, deadline, deliveryDate, budgetEstimated,
-        status, majorityResult, requirementsJson, createdById, workflowId, currentStepOrder, currentPositionId, currentTaskTitle, workflowTrackingCode, createdAt, updatedAt
+        status, majorityResult, requirementsJson, createdById, workflowId, currentStepOrder, currentPositionId, currentTaskTitle, workflowTrackingCode, runtimeRoutingJson, createdAt, updatedAt
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       title.trim(),
@@ -6361,14 +7059,16 @@ apiRouter.post('/projects', (req: Request, res: Response) => {
       deadline || '',
       deliveryDate || '',
       budgetEstimated || '',
-      initialStatus,
-      initialMajorityResult,
+      entryRouting.status,
+      entryRouting.majorityResult,
       JSON.stringify(requirements || {}),
       currentUser.id,
       targetWorkflowId,
-      initialPositionId,
-      initialTaskTitle,
+      entryRouting.stepOrder,
+      entryRouting.positionId,
+      entryRouting.taskTitle,
       workflowTrackingCode,
+      entryRouting.runtimeRoutingJson,
       now,
       now
     );
@@ -6378,11 +7078,23 @@ apiRouter.post('/projects', (req: Request, res: Response) => {
       projectId: id,
       stepOrder: 1,
       fromUserId: currentUser.id,
-      toPositionId: initialPositionId,
+      toPositionId: baseInitialPositionId,
       action: 'PROJECT_CREATED',
       comment: `ثبت اولیه پروژه «${title.trim()}» و ورود به گردش کار (کد گردش: ${workflowTrackingCode})`,
       createdAt: now,
     });
+    for (let i = 0; i < entryRouting.autoHopLogs.length; i++) {
+      const hLog = entryRouting.autoHopLogs[i];
+      recordProjectHistory({
+        projectId: id,
+        stepOrder: hLog.fromStepOrder,
+        fromUserId: currentUser.id,
+        toPositionId: hLog.toPositionId,
+        action: 'FORWARD',
+        comment: hLog.comment,
+        createdAt: new Date(Date.now() + 2 + i).toISOString(),
+      });
+    }
 
     // Broadcast notification to Council Chat
     db.prepare(`
@@ -6418,29 +7130,30 @@ apiRouter.post('/projects', (req: Request, res: Response) => {
       workflowId: targetWorkflowId,
       projectId: id,
       triggerEvent: 'ON_WORKFLOW_START',
-      stepOrder: 1,
+      stepOrder: entryRouting.stepOrder,
       stepTitle: firstStep?.title,
-      taskTitle: initialTaskTitle,
+      taskTitle: entryRouting.taskTitle,
       actorUser: currentUser,
     }).catch(console.error);
 
-    if (initialStatus === 'APPROVED') {
+    if (entryRouting.status === 'APPROVED') {
       dispatchWorkflowNotifications({
         workflowId: targetWorkflowId,
         projectId: id,
         triggerEvent: 'ON_WORKFLOW_END',
-        stepOrder: 1,
+        stepOrder: entryRouting.stepOrder,
         endOutcome: 'APPROVED',
         actorUser: currentUser,
       }).catch(console.error);
     } else if (wfStepsCount > 0) {
+      const enteredRow = wfSteps.find((s) => Number(s.stepOrder) === entryRouting.stepOrder);
       dispatchWorkflowNotifications({
         workflowId: targetWorkflowId,
         projectId: id,
         triggerEvent: 'ON_STEP_ENTER',
-        stepOrder: 1,
-        stepTitle: firstStep?.title,
-        taskTitle: initialTaskTitle,
+        stepOrder: entryRouting.stepOrder,
+        stepTitle: enteredRow?.title,
+        taskTitle: entryRouting.taskTitle,
         actorUser: currentUser,
       }).catch(console.error);
     }
@@ -6485,17 +7198,12 @@ function isUserActiveWorkflowStepAssignee(
   const stepRow = db
     .prepare('SELECT * FROM workflow_steps WHERE workflowId = ? AND stepOrder = ?')
     .get(project.workflowId, stepOrder) as any;
-  if (!stepRow) return { isAssignee: false, allowUpload: false };
+  const existingRt = parseRuntimeRouting(project.runtimeRoutingJson);
+  if (!stepRow && !existingRt) return { isAssignee: false, allowUpload: false };
 
-  const cfg = parseStepConfig(stepRow.configJson);
+  const cfg = parseStepConfig(stepRow?.configJson);
   const allowUploadSetting = cfg?.allowAttachmentUploadInStep !== false;
 
-  if (cfg?.assigneeMode === 'CREATOR') {
-    const isCreator = Boolean(project.createdById && project.createdById === currentUser.id);
-    return { isAssignee: isCreator, allowUpload: isCreator && allowUploadSetting };
-  }
-
-  const posIds = parseStepPositionIds(stepRow);
   const allUsers = db
     .prepare(
       `SELECT u.id, u.username, u.name, u.role, u.positionId, p.title as positionTitle
@@ -6511,18 +7219,14 @@ function isUserActiveWorkflowStepAssignee(
     )
     .all() as Array<{ userId: string; positionId: string; structureId: string; structureTitle?: string }>;
   const creatorObj = project.createdById ? allUsers.find((u) => u.id === project.createdById) : null;
-  const assignees = resolveAssigneesForStepPositions(
-    posIds,
-    stepRow.structureId || null,
-    allUsers,
-    structAssignments,
-    undefined,
-    cfg?.userIds,
-    cfg?.assigneeMode,
+  const activeCtx = resolveActiveStepContext(
+    project,
+    stepRow ? { ...stepRow, positionIds: parseStepPositionIds(stepRow), config: cfg } : null,
     creatorObj,
-    cfg?.positionRefs
+    allUsers,
+    structAssignments
   );
-  const isAssignee = assignees.some((a) => a.id === currentUser.id);
+  const isAssignee = activeCtx.assignees.some((a) => a.id === currentUser.id);
   return { isAssignee, allowUpload: isAssignee && allowUploadSetting };
 }
 
@@ -8991,28 +9695,53 @@ apiRouter.post('/form-submissions', (req: Request, res: Response) => {
   const initialStatus = requestedStatus === 'APPROVED' ? 'APPROVED' : 'IN_REVIEW';
   const initialMajorityResult = initialStatus === 'APPROVED' ? 'APPROVED' : 'PENDING';
 
-  const firstStep = db
-    .prepare(
-      'SELECT title, positionId, positionIdsJson, configJson FROM workflow_steps WHERE workflowId = ? ORDER BY stepOrder ASC LIMIT 1'
-    )
-    .get(targetWorkflowId) as any;
+  const wfSteps = db
+    .prepare('SELECT * FROM workflow_steps WHERE workflowId = ? ORDER BY stepOrder ASC')
+    .all(targetWorkflowId) as any[];
+  const firstStep = wfSteps[0];
   const firstStepCfg = parseStepConfig(firstStep?.configJson);
   const firstStepPosIds = parseStepPositionIds(firstStep);
-  const initialPositionId =
+  const baseInitialPositionId =
     initialStatus === 'APPROVED' || firstStepCfg.assigneeMode === 'CREATOR'
       ? null
       : (firstStepPosIds[0] || firstStep?.positionId || null);
-  const initialTaskTitle =
+  const baseInitialTaskTitle =
     initialStatus === 'APPROVED' ? null : (firstStepCfg.taskTitle || firstStep?.title || null);
+
+  const entryRouting = resolveRuntimeOrStepAutoRouteOnEnter({
+    project: {
+      title: cleanTitle,
+      description: typeof description === 'string' ? description : '',
+      productionType: formRow.title,
+      projectTypeId: null,
+      formId: formRow.id,
+      recordKind: 'FORM',
+      location: typeof location === 'string' ? location : '',
+      budgetEstimated: typeof budgetEstimated === 'string' ? budgetEstimated : '',
+      deadline: typeof deadline === 'string' ? deadline : '',
+      deliveryDate: typeof deliveryDate === 'string' ? deliveryDate : '',
+      createdById: currentUser.id,
+      requirementsJson: JSON.stringify(reqObj),
+      formFieldsJson: JSON.stringify(formFields),
+    },
+    steps: wfSteps,
+    initialStepOrder: 1,
+    initialPositionId: baseInitialPositionId,
+    initialTaskTitle: baseInitialTaskTitle,
+    initialStatus,
+    initialMajorityResult,
+    actorUserId: currentUser.id,
+    now,
+  });
 
   try {
     db.prepare(`
       INSERT INTO projects (
         id, title, code, description, productionType, projectTypeId, location, deadline, deliveryDate, budgetEstimated,
         status, majorityResult, requirementsJson, createdById, workflowId, currentStepOrder, currentPositionId, currentTaskTitle,
-        workflowTrackingCode, recordKind, formId, formTitle, formFieldsJson, createdAt, updatedAt
+        workflowTrackingCode, recordKind, formId, formTitle, formFieldsJson, runtimeRoutingJson, createdAt, updatedAt
       )
-      VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'FORM', ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'FORM', ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       cleanTitle,
@@ -9023,17 +9752,19 @@ apiRouter.post('/form-submissions', (req: Request, res: Response) => {
       typeof deadline === 'string' ? deadline : '',
       typeof deliveryDate === 'string' ? deliveryDate : '',
       typeof budgetEstimated === 'string' ? budgetEstimated : '',
-      initialStatus,
-      initialMajorityResult,
+      entryRouting.status,
+      entryRouting.majorityResult,
       JSON.stringify(reqObj),
       currentUser.id,
       targetWorkflowId,
-      initialPositionId,
-      initialTaskTitle,
+      entryRouting.stepOrder,
+      entryRouting.positionId,
+      entryRouting.taskTitle,
       workflowTrackingCode,
       formRow.id,
       formRow.title,
       JSON.stringify(formFields),
+      entryRouting.runtimeRoutingJson,
       now,
       now
     );
@@ -9042,11 +9773,23 @@ apiRouter.post('/form-submissions', (req: Request, res: Response) => {
       projectId: id,
       stepOrder: 1,
       fromUserId: currentUser.id,
-      toPositionId: initialPositionId,
+      toPositionId: baseInitialPositionId,
       action: 'PROJECT_CREATED',
       comment: `ثبت فرم «${formRow.title}» با عنوان «${cleanTitle}» و ورود به گردش کار (کد رهگیری: ${workflowTrackingCode})`,
       createdAt: now,
     });
+    for (let i = 0; i < entryRouting.autoHopLogs.length; i++) {
+      const hLog = entryRouting.autoHopLogs[i];
+      recordProjectHistory({
+        projectId: id,
+        stepOrder: hLog.fromStepOrder,
+        fromUserId: currentUser.id,
+        toPositionId: hLog.toPositionId,
+        action: 'FORWARD',
+        comment: hLog.comment,
+        createdAt: new Date(Date.now() + 2 + i).toISOString(),
+      });
+    }
 
     db.prepare(`
       INSERT INTO messages (id, senderId, receiverId, isGroup, content, projectId, createdAt)
@@ -9079,29 +9822,30 @@ apiRouter.post('/form-submissions', (req: Request, res: Response) => {
       workflowId: targetWorkflowId,
       projectId: id,
       triggerEvent: 'ON_WORKFLOW_START',
-      stepOrder: 1,
+      stepOrder: entryRouting.stepOrder,
       stepTitle: firstStep?.title,
-      taskTitle: initialTaskTitle,
+      taskTitle: entryRouting.taskTitle,
       actorUser: currentUser,
     }).catch(console.error);
 
-    if (initialStatus === 'APPROVED') {
+    if (entryRouting.status === 'APPROVED') {
       dispatchWorkflowNotifications({
         workflowId: targetWorkflowId,
         projectId: id,
         triggerEvent: 'ON_WORKFLOW_END',
-        stepOrder: 1,
+        stepOrder: entryRouting.stepOrder,
         endOutcome: 'APPROVED',
         actorUser: currentUser,
       }).catch(console.error);
     } else if (wfStepsCount > 0) {
+      const enteredRow = wfSteps.find((s) => Number(s.stepOrder) === entryRouting.stepOrder);
       dispatchWorkflowNotifications({
         workflowId: targetWorkflowId,
         projectId: id,
         triggerEvent: 'ON_STEP_ENTER',
-        stepOrder: 1,
-        stepTitle: firstStep?.title,
-        taskTitle: initialTaskTitle,
+        stepOrder: entryRouting.stepOrder,
+        stepTitle: enteredRow?.title,
+        taskTitle: entryRouting.taskTitle,
         actorUser: currentUser,
       }).catch(console.error);
     }
