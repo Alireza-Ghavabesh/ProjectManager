@@ -11,13 +11,10 @@ import {
   Briefcase,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Flag,
   GitBranch,
   Route,
   Search,
-  SlidersHorizontal,
   UserCheck,
   Users,
   X,
@@ -73,7 +70,6 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
   const [usersList, setUsersList] = useState<User[]>([]);
   const [userSearch, setUserSearch] = useState('');
   const [loadingData, setLoadingData] = useState(true);
-  const [showAdvancedSettings, setShowAdvancedSettings] = useState(false);
 
   const cfg: WorkflowDynamicRoutingConfig = useMemo(
     () => ({
@@ -82,7 +78,7 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
       allowMultipleTargets: false,
       allowCreatorTarget: false,
       allowEndApproved: false,
-      defaultAfterAction: 'RETURN_TO_SENDER_STEP',
+      defaultAfterAction: 'NEXT_STEP',
       allowSenderChooseAfterAction: false,
       allowCustomTaskTitle: false,
       promptTitle: '',
@@ -516,9 +512,7 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
   }, [usersList, userSearch]);
 
   const isSimplePersonsMode =
-    !isAdminOverride &&
-    !showAdvancedSettings &&
-    cfg.pickerDisplayMode !== 'FULL_EXPLORER';
+    !isAdminOverride && cfg.pickerDisplayMode !== 'FULL_EXPLORER';
 
   const showsAfterAction =
     value.targetKind === 'POSITIONS' ||
@@ -549,10 +543,52 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
           )}
         </div>
 
-        {candidatePersons.length > 0 ? (
+        {cfg.targetScope === 'WORKFLOW_STEPS' ? (
+          <div className="space-y-2">
+            <p className="text-[11px] text-slate-500 leading-relaxed font-medium">
+              لطفاً گام مقصد مورد نظر را از فهرست زیر انتخاب کنید:
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {availableSteps.map((st) => {
+                const selected = value.targetKind === 'STEP' && Number(value.stepOrder) === Number(st.stepOrder);
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onChange({ ...value, targetKind: 'STEP', stepOrder: st.stepOrder })}
+                    className={`p-3 rounded-2xl border text-right transition cursor-pointer flex items-center justify-between gap-2 ${
+                      selected
+                        ? 'bg-emerald-50/90 border-emerald-500 ring-2 ring-emerald-500/25 text-emerald-950'
+                        : 'bg-white border-slate-200 hover:border-emerald-300 text-slate-800'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-black truncate">{st.title}</div>
+                      {st.positionTitle && (
+                        <div className="text-[10.5px] text-slate-500 truncate mt-0.5">
+                          {st.positionTitle}
+                        </div>
+                      )}
+                    </div>
+                    {selected ? (
+                      <div className="w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                        <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                      </div>
+                    ) : (
+                      <div className="w-5 h-5 rounded-full border-2 border-slate-300 bg-white shrink-0" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : candidatePersons.length > 0 ? (
           <div className="space-y-2.5">
             <p className="text-[11px] text-slate-500 leading-relaxed font-medium">
-              لطفاً از میان متصدیان زیر، شخص مورد نظر را جهت ارسال پرونده به کارتابل ایشان انتخاب کنید:
+              {allowMulti
+                ? 'لطفاً یک یا چند نفر از افراد زیر را جهت ارسال پرونده انتخاب کنید:'
+                : 'لطفاً از میان افراد زیر، یک نفر را جهت ارسال پرونده به کارتابل ایشان انتخاب کنید:'}
             </p>
 
             {/* Candidate Persons Grid */}
@@ -607,8 +643,8 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
               })}
             </div>
 
-            {/* Send to all members option if multi-person position */}
-            {candidatePersons.length > 1 && (
+            {/* Send to all members option ONLY when multi-target is explicitly enabled */}
+            {candidatePersons.length > 1 && allowMulti && (
               <div className="pt-2 flex flex-wrap items-center justify-between gap-2 text-[10px]">
                 <button
                   type="button"
@@ -687,41 +723,20 @@ export const WorkflowDynamicTargetPicker: React.FC<WorkflowDynamicTargetPickerPr
             </div>
           </div>
         )}
-
-        {/* Subtle toggle for advanced options (for power users / admin) */}
-        <div className="pt-1 border-t border-slate-100 flex justify-center">
-          <button
-            type="button"
-            onClick={() => setShowAdvancedSettings(true)}
-            className="text-[10px] text-slate-400 hover:text-indigo-600 cursor-pointer transition font-medium flex items-center gap-1 py-0.5"
-          >
-            <SlidersHorizontal className="w-3 h-3" />
-            <span>تنظیمات پیشرفته ارجاع (نمایش کامل ساختار و شروط)</span>
-            <ChevronDown className="w-3 h-3" />
-          </button>
-        </div>
       </div>
     );
   }
 
   // =========================================================================
-  // 2. FULL ADVANCED EXPLORER MODE (ONLY FOR ADMIN OVERRIDE / EXPLICIT EXPANSION)
+  // 2. FULL ADVANCED EXPLORER MODE (ONLY FOR ADMIN OVERRIDE OR EXPLICIT CONFIG)
   // =========================================================================
   return (
     <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-3 text-xs">
       <div className="flex items-center justify-between gap-2">
         <div className="font-black text-indigo-950 flex items-center gap-1.5">
           <Route className="w-4 h-4 text-indigo-600 shrink-0" />
-          <span>{cfg.promptTitle?.trim() || 'کاوشگر کامل مقصد ارجاع (پیشرفته)'}</span>
+          <span>{cfg.promptTitle?.trim() || 'انتخاب مقصد ارجاع'}</span>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowAdvancedSettings(false)}
-          className="text-[10px] text-indigo-700 hover:text-indigo-900 font-bold flex items-center gap-1 bg-white px-2 py-0.5 rounded-lg border border-indigo-200 cursor-pointer"
-        >
-          <span>حالت ساده</span>
-          <ChevronUp className="w-3 h-3" />
-        </button>
       </div>
 
       {/* Mode Tabs */}

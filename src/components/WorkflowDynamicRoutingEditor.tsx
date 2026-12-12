@@ -55,7 +55,8 @@ const DEFAULT_DYNAMIC_CFG: WorkflowDynamicRoutingConfig = {
   allowMultipleTargets: false,
   allowCreatorTarget: false,
   allowEndApproved: false,
-  defaultAfterAction: 'RETURN_TO_SENDER_STEP',
+  defaultAfterAction: 'NEXT_STEP',
+  explicitInquiryReturn: false,
   allowSenderChooseAfterAction: false,
   allowCustomTaskTitle: false,
   promptTitle: 'انتخاب شخص بررسی‌کننده بعدی',
@@ -254,6 +255,40 @@ export const WorkflowDynamicRoutingEditor: React.FC<WorkflowDynamicRoutingEditor
           </span>
         </div>
 
+        {/* Single vs Multi Selection Rule */}
+        <div className="p-2 rounded-lg bg-white border border-indigo-200 space-y-1.5">
+          <label className="block text-[10px] font-black text-indigo-950">
+            تعداد افراد قابل انتخاب توسط کاربر در کارتابل:
+          </label>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => updateDyn({ allowMultipleTargets: false })}
+              className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold cursor-pointer transition ${
+                dyn.allowMultipleTargets !== true
+                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300'
+              }`}
+            >
+              فقط ۱ نفر (تک‌انتخابی)
+            </button>
+            <button
+              type="button"
+              onClick={() => updateDyn({ allowMultipleTargets: true })}
+              className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold cursor-pointer transition ${
+                dyn.allowMultipleTargets === true
+                  ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300'
+              }`}
+            >
+              چند نفر هم‌زمان (یا کل سمت)
+            </button>
+          </div>
+          <span className="text-[9px] text-slate-500 block">
+            در حالت «فقط ۱ نفر»، کاربر در کارتابل ناچار است دقیقاً یک شخص را انتخاب کند و امکان ارسال هم‌زمان به چند نفر نمایش داده نمی‌شود.
+          </span>
+        </div>
+
         {/* Picker Display Mode: Simple vs Explorer */}
         <div>
           <label className="block text-[10px] font-bold text-slate-700 mb-1">
@@ -410,21 +445,29 @@ export const WorkflowDynamicRoutingEditor: React.FC<WorkflowDynamicRoutingEditor
 
         <div>
           <label className="block text-[10px] font-bold text-slate-700 mb-1">
-            رفتار پیش‌فرض پس از تایید سمت/کاربرِ انتخاب‌شده:
+            رفتار پس از ارسال به سمت/شخص انتخاب‌شده:
           </label>
           <select
-            value={dyn.defaultAfterAction || 'RETURN_TO_SENDER_STEP'}
-            onChange={(e) =>
-              updateDyn({
-                defaultAfterAction: e.target.value as WorkflowDynamicRoutingConfig['defaultAfterAction'],
-              })
+            value={
+              dyn.defaultAfterAction === 'RETURN_TO_SENDER_STEP' && !dyn.explicitInquiryReturn
+                ? 'NEXT_STEP'
+                : dyn.defaultAfterAction || 'NEXT_STEP'
             }
+            onChange={(e) => {
+              const nextVal = e.target.value as WorkflowDynamicRoutingConfig['defaultAfterAction'];
+              updateDyn({
+                defaultAfterAction: nextVal,
+                explicitInquiryReturn: nextVal === 'RETURN_TO_SENDER_STEP',
+              });
+            }}
             className="w-full rounded-lg bg-white border border-indigo-200 px-2 py-1.5 text-[11px] font-bold text-slate-900"
           >
-            <option value="RETURN_TO_SENDER_STEP">
-              استعلام / بازگشت به همین مرحله پس از تایید مقصد
+            <option value="NEXT_STEP">
+              ادامه مسیر از گام مقصد (با دکمه‌های تایید / اصلاح / رد همان گام) — پیشنهادی
             </option>
-            <option value="NEXT_STEP">ادامه خودکار به گام بعدی گردش کار پس از تایید</option>
+            <option value="RETURN_TO_SENDER_STEP">
+              استعلام موقت و بازگشت به همین مرحله پس از تایید مقصد
+            </option>
             <option value="DYNAMIC_CHAIN">
               زنجیره پویا (سمت مقصد هم بتواند مقصد بعدی را انتخاب کند)
             </option>
@@ -440,29 +483,24 @@ export const WorkflowDynamicRoutingEditor: React.FC<WorkflowDynamicRoutingEditor
               val: dyn.allowPickUsers !== false,
             },
             {
-              key: 'allowMultipleTargets' as const,
-              label: 'امکان ارسال هم‌زمان به چند سمت یا چند کاربر',
-              val: dyn.allowMultipleTargets !== false,
-            },
-            {
               key: 'allowCreatorTarget' as const,
               label: 'امکان انتخاب «ثبت‌کننده اولیه» به‌عنوان مقصد',
-              val: dyn.allowCreatorTarget !== false,
+              val: dyn.allowCreatorTarget === true,
             },
             {
               key: 'allowEndApproved' as const,
               label: 'امکان «تصویب نهایی و اتمام» توسط همین کاربر',
-              val: dyn.allowEndApproved !== false,
+              val: dyn.allowEndApproved === true,
             },
             {
               key: 'allowSenderChooseAfterAction' as const,
               label: 'ارسال‌کننده بتواند رفتار پس از اقدام مقصد را تغییر دهد',
-              val: dyn.allowSenderChooseAfterAction !== false,
+              val: dyn.allowSenderChooseAfterAction === true,
             },
             {
               key: 'allowCustomTaskTitle' as const,
               label: 'امکان تعیین عنوان کار و اولویت (فوری/آنی) هنگام ارجاع',
-              val: dyn.allowCustomTaskTitle !== false,
+              val: dyn.allowCustomTaskTitle === true,
             },
           ].map((chk) => (
             <label

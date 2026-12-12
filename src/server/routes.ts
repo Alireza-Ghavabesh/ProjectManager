@@ -2129,6 +2129,71 @@ function parseRuntimeRouting(raw: unknown): any | null {
   }
 }
 
+function findMatchingWorkflowStepForDynamicTarget(
+  steps: any[],
+  currentStepNum: number,
+  targetPositionRefs: Array<{ positionId: string; structureId?: string | null }>,
+  targetUserIds: string[],
+  structAssignments: Array<{ userId: string; positionId: string; structureId: string; structureTitle?: string }>
+): any | null {
+  if (!Array.isArray(steps) || steps.length === 0) return null;
+  const cleanPosRefs = targetPositionRefs || [];
+  const cleanUids = targetUserIds || [];
+
+  const matchesStep = (st: any): boolean => {
+    if (!st || Number(st.stepOrder) === currentStepNum) return false;
+    const stCfg = parseStepConfig(st.configJson);
+    if (stCfg.assigneeMode === 'CREATOR') return false;
+    const stRefs = normalizeStepPositionRefs(
+      parseStepPositionIds(st),
+      st.structureId || null,
+      stCfg.positionRefs
+    );
+    if (cleanPosRefs.length > 0) {
+      const posHit = stRefs.some((sr) =>
+        cleanPosRefs.some(
+          (pr) =>
+            pr.positionId === sr.positionId &&
+            (!sr.structureId || !pr.structureId || pr.structureId === sr.structureId)
+        )
+      );
+      if (posHit) return true;
+    }
+    if (cleanUids.length > 0) {
+      const explicitCfgUids: string[] = Array.isArray(stCfg.userIds) ? stCfg.userIds : [];
+      if (explicitCfgUids.some((uid) => cleanUids.includes(uid))) return true;
+      if (cleanPosRefs.length === 0) {
+        const userPosHit = cleanUids.some((uid) =>
+          structAssignments.some(
+            (sa) =>
+              sa.userId === uid &&
+              stRefs.some(
+                (sr) =>
+                  sr.positionId === sa.positionId &&
+                  (!sr.structureId || sr.structureId === sa.structureId)
+              )
+          )
+        );
+        if (userPosHit) return true;
+      }
+    }
+    return false;
+  };
+
+  const candidates = steps.filter(matchesStep);
+  if (candidates.length === 0) return null;
+
+  const exactNext = candidates.find((s) => Number(s.stepOrder) === currentStepNum + 1);
+  if (exactNext) return exactNext;
+
+  const forwardMatches = candidates
+    .filter((s) => Number(s.stepOrder) > currentStepNum)
+    .sort((a, b) => Number(a.stepOrder) - Number(b.stepOrder));
+  if (forwardMatches.length > 0) return forwardMatches[0];
+
+  return candidates[0];
+}
+
 function resolveActiveStepContext(
   project: any,
   stepObj: any,
@@ -3027,7 +3092,11 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
       ? activeCtx.assignees
       : [];
 
-    const effectiveStepCfgForProgress = activeCtx?.isRuntimeOverride
+    const isAdHocRt = Boolean(
+      activeCtx?.isRuntimeOverride && !activeCtx.runtimeRouting?.isScopedStepEntry
+    );
+
+    const effectiveStepCfgForProgress = isAdHocRt
       ? {
           ...(currentStep?.config || {}),
           approvalMode: 'SINGLE' as const,
@@ -3054,7 +3123,7 @@ apiRouter.get('/workflows/tracking', (req: Request, res: Response) => {
     const expired = isDeadlineExpired(prj.deadline);
 
     const stepCfg = currentStep?.config || {};
-    const shouldLeaveAfterVote = activeCtx?.isRuntimeOverride
+    const shouldLeaveAfterVote = isAdHocRt
       ? false
       : Boolean(stepCfg.removeFromCartableAfterVote ?? (stepCfg.voteCollectionMode === 'WAIT_ALL'));
     const hasCurrentUserVotedInStep = allStepApprovals.some(
@@ -3748,7 +3817,12 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
   const requestedActionKey: 'APPROVE' | 'REVISION' | 'REJECT' =
     action === 'NEEDS_REVISION' ? 'REVISION' : action === 'REJECTED' ? 'REJECT' : 'APPROVE';
 
+  const isExistingAdHocRuntime = Boolean(
+    existingRuntimeRouting?.active && !existingRuntimeRouting.isScopedStepEntry
+  );
+
   if (
+    !isExistingAdHocRuntime &&
     Array.isArray(currentConfig.allowedActions) &&
     currentConfig.allowedActions.length > 0 &&
     !adminOverride &&
@@ -3893,7 +3967,7 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
     currentConfig.rejectBehavior === 'RECORD_AND_WAIT';
 
   const isMultiUserVotingStep =
-    !activeCtx.isRuntimeOverride &&
+    !isExistingAdHocRuntime &&
     stepAssignees.length > 1 &&
     (approvalMode === 'MAJORITY' ||
       approvalMode === 'ALL' ||
@@ -4145,6 +4219,7 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
       customNote?: string;
       priority?: 'NORMAL' | 'URGENT' | 'IMMEDIATE';
       afterAction?: 'NEXT_STEP' | 'RETURN_TO_SENDER_STEP' | 'DYNAMIC_CHAIN' | 'END_APPROVED' | 'CUSTOM_STEP';
+      explicitAfterActionChoice?: boolean;
       continuationStepOrder?: number;
     },
     matchedRuleLabel?: string | null
@@ -4202,18 +4277,63 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
         ? 'USERS'
         : 'POSITIONS';
 
-    const resolvedAfterAction =
+    const effectivePosRefs = cleanRefs.length > 0 ? cleanRefs : cleanSourceRefs;
+    const matchedTargetStep =
+      rtMode === 'CREATOR'
+        ? null
+        : findMatchingWorkflowStepForDynamicTarget(
+            steps,
+            currentStepNum,
+            effectivePosRefs,
+            cleanUserIds,
+            structAssignments
+          );
+
+    let resolvedAfterAction =
       sel.afterAction ||
       currentConfig.dynamicRouting?.defaultAfterAction ||
       'NEXT_STEP';
+    const hasExplicitInquiry = Boolean(
+      sel.explicitAfterActionChoice
+        ? resolvedAfterAction === 'RETURN_TO_SENDER_STEP'
+        : currentConfig.dynamicRouting?.explicitInquiryReturn
+    );
+    if (
+      resolvedAfterAction === 'RETURN_TO_SENDER_STEP' &&
+      !hasExplicitInquiry &&
+      matchedTargetStep &&
+      Number(matchedTargetStep.stepOrder) > currentStepNum
+    ) {
+      resolvedAfterAction = 'NEXT_STEP';
+    }
+
+    const shouldEnterMatchedStep = Boolean(
+      matchedTargetStep &&
+      resolvedAfterAction !== 'RETURN_TO_SENDER_STEP' &&
+      resolvedAfterAction !== 'END_APPROVED'
+    );
+    const matchedStepCfg = shouldEnterMatchedStep ? parseStepConfig(matchedTargetStep?.configJson) : {};
 
     const rtObj = {
       active: true,
       mode: rtMode,
-      positionRefs: rtMode === 'CREATOR' ? [] : cleanRefs,
+      isScopedStepEntry: shouldEnterMatchedStep,
+      targetStepOrder: shouldEnterMatchedStep ? Number(matchedTargetStep.stepOrder) : null,
+      positionRefs:
+        rtMode === 'CREATOR'
+          ? []
+          : shouldEnterMatchedStep
+          ? effectivePosRefs
+          : cleanRefs,
       sourcePositionRefs: rtMode === 'CREATOR' ? [] : cleanSourceRefs,
       userIds: rtMode === 'CREATOR' ? [] : cleanUserIds,
-      taskTitle: sel.taskTitle?.trim() || (rtMode === 'CREATOR' ? 'ارسال به ثبت‌کننده اولیه' : 'بررسی ارجاع پویا'),
+      taskTitle:
+        sel.taskTitle?.trim() ||
+        (shouldEnterMatchedStep
+          ? matchedStepCfg.taskTitle || matchedTargetStep?.title || 'بررسی در مرحله'
+          : rtMode === 'CREATOR'
+          ? 'ارسال به ثبت‌کننده اولیه'
+          : 'بررسی ارجاع پویا'),
       customNote: sel.customNote?.trim() || null,
       priority: sel.priority || 'NORMAL',
       afterAction: resolvedAfterAction,
@@ -4227,12 +4347,17 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
 
     newStatus = 'IN_REVIEW';
     nextMajorityResult = 'PENDING';
-    targetStepOrder = currentStepNum;
-    targetPositionId = rtMode === 'CREATOR' ? null : (cleanRefs[0]?.positionId || null);
+    targetStepOrder = shouldEnterMatchedStep ? Number(matchedTargetStep.stepOrder) : currentStepNum;
+    targetPositionId =
+      rtMode === 'CREATOR'
+        ? null
+        : effectivePosRefs[0]?.positionId ||
+          (shouldEnterMatchedStep ? parseStepPositionIds(matchedTargetStep)[0] : null) ||
+          null;
     nextTaskTitle = rtObj.taskTitle;
     nextRuntimeRoutingJson = JSON.stringify(rtObj);
 
-    const posNames = cleanRefs
+    const posNames = effectivePosRefs
       .map((r) => (db.prepare('SELECT title FROM positions WHERE id = ?').get(r.positionId) as any)?.title)
       .filter(Boolean);
     const userNames = cleanUserIds
@@ -4244,6 +4369,8 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
         : [...posNames, ...userNames].join('، ') || 'سمت/کاربر منتخب';
     dynamicNoteSuffix = matchedRuleLabel
       ? ` (بر اساس قانون «${matchedRuleLabel}» ← ${destDesc})`
+      : shouldEnterMatchedStep
+      ? ` (ارسال به گام ${targetStepOrder}: ${matchedTargetStep?.title || ''} — ${destDesc})`
       : ` (ارجاع پویا به: ${destDesc})`;
     return {};
   };
@@ -4252,8 +4379,24 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
     db.prepare('DELETE FROM workflow_step_approvals WHERE projectId = ? AND stepOrder = ?')
       .run(projectId, currentStepNum);
 
-    // 1) Check if currently inside a dynamic runtime routing hop
-    if (existingRuntimeRouting?.active) {
+    const shouldHandleAdHocRuntime = Boolean(
+      existingRuntimeRouting?.active && !existingRuntimeRouting.isScopedStepEntry
+    );
+    const shouldChainFromScopedStep = Boolean(
+      existingRuntimeRouting?.active &&
+      existingRuntimeRouting.isScopedStepEntry &&
+      existingRuntimeRouting.afterAction === 'DYNAMIC_CHAIN' &&
+      dynamicTarget
+    );
+    const shouldJumpCustomFromScopedStep = Boolean(
+      existingRuntimeRouting?.active &&
+      existingRuntimeRouting.isScopedStepEntry &&
+      existingRuntimeRouting.afterAction === 'CUSTOM_STEP' &&
+      existingRuntimeRouting.continuationStepOrder
+    );
+
+    // 1) Check if currently inside an ad-hoc dynamic runtime routing hop (or chained/custom scoped hop)
+    if (shouldHandleAdHocRuntime) {
       const canChain = existingRuntimeRouting.afterAction === 'DYNAMIC_CHAIN' || Boolean(adminOverride);
       if (dynamicTarget && canChain) {
         const errRes = applyTargetSelection(dynamicTarget);
@@ -4307,6 +4450,23 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
           }
         }
       }
+    } else if (shouldChainFromScopedStep) {
+      const errRes = applyTargetSelection(dynamicTarget);
+      if (errRes.error) return res.status(400).json({ error: errRes.error });
+    } else if (shouldJumpCustomFromScopedStep) {
+      const contOrd = Math.min(
+        Math.max(1, steps.length),
+        Math.max(1, Number(existingRuntimeRouting.continuationStepOrder))
+      );
+      targetStepOrder = contOrd;
+      const nextStep = steps.find((s) => Number(s.stepOrder) === contOrd);
+      const nextCfg = parseStepConfig(nextStep?.configJson);
+      targetPositionId =
+        nextCfg.assigneeMode === 'CREATOR' ? null : (parseStepPositionIds(nextStep)[0] || null);
+      nextTaskTitle = nextCfg.taskTitle || nextStep?.title || null;
+      newStatus = 'IN_REVIEW';
+      nextMajorityResult = 'PENDING';
+      nextRuntimeRoutingJson = null;
     } else if (
       currentConfig.approveTarget === 'DYNAMIC_PICKER' ||
       (currentConfig.allowDynamicTargetOverride && dynamicTarget) ||
@@ -4342,9 +4502,26 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
         }
         if (dynCfg.allowMultipleTargets === false) {
           const pickedPosCount = Array.isArray(dynamicTarget.positionRefs) ? dynamicTarget.positionRefs.length : 0;
+          const pickedSrcCount = Array.isArray(dynamicTarget.sourcePositionRefs) ? dynamicTarget.sourcePositionRefs.length : 0;
           const pickedUsrCount = Array.isArray(dynamicTarget.userIds) ? dynamicTarget.userIds.length : 0;
-          if (pickedPosCount > 1 || pickedUsrCount > 1) {
-            return res.status(400).json({ error: 'در این گام امکان انتخاب بیش از یک مقصد به‌صورت هم‌زمان وجود ندارد.' });
+          if (pickedPosCount > 1 || pickedUsrCount > 1 || pickedSrcCount > 1) {
+            return res.status(400).json({ error: 'در این گام امکان انتخاب بیش از یک نفر به‌صورت هم‌زمان وجود ندارد.' });
+          }
+          if (pickedPosCount === 1 && pickedUsrCount === 0 && dynCfg.allowPickUsers !== false) {
+            const ref0 = normalizeStepPositionRefs([], null, dynamicTarget.positionRefs)[0];
+            if (ref0) {
+              const membersOfPicked = structAssignments.filter(
+                (sa) =>
+                  sa.positionId === ref0.positionId &&
+                  (!ref0.structureId || sa.structureId === ref0.structureId)
+              );
+              const uniqueMemberIds = new Set(membersOfPicked.map((m) => m.userId));
+              if (uniqueMemberIds.size > 1) {
+                return res.status(400).json({
+                  error: 'در این گام باید دقیقاً یک نفر را از اعضای این سمت انتخاب کنید.',
+                });
+              }
+            }
           }
         }
         if (
@@ -4588,7 +4765,7 @@ apiRouter.post('/projects/:id/workflow-transition', (req: Request, res: Response
     }
     const revRule = currentConfig.onRevisionAction || currentConfig.onRejectAction || 'RETURN_PREV';
     const revStepOrder = currentConfig.onRevisionStepOrder ?? currentConfig.onRejectStepOrder;
-    if (existingRuntimeRouting?.active && revRule === 'RETURN_PREV' && existingRuntimeRouting.returnToStepOrder) {
+    if (existingRuntimeRouting?.active && !existingRuntimeRouting.isScopedStepEntry && revRule === 'RETURN_PREV' && existingRuntimeRouting.returnToStepOrder) {
       newStatus = 'NEEDS_REVISION';
       nextMajorityResult = 'NEEDS_REVISION';
       targetStepOrder = Math.min(steps.length, Math.max(1, Number(existingRuntimeRouting.returnToStepOrder)));
@@ -6672,7 +6849,11 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
       ? currentPositions.map((p) => p.title).join('، ')
       : dynamicHolderPosLabel || prj.currentPositionTitle || currentStepObj?.positionTitle || '';
 
-    const effectiveStepCfgForProgress = activeCtx?.isRuntimeOverride
+    const isAdHocRt = Boolean(
+      activeCtx?.isRuntimeOverride && !activeCtx.runtimeRouting?.isScopedStepEntry
+    );
+
+    const effectiveStepCfgForProgress = isAdHocRt
       ? { ...(currentStepObj?.config || {}), approvalMode: 'SINGLE', voteCollectionMode: 'EARLY_DECIDE', removeFromCartableAfterVote: false }
       : currentStepObj?.config;
 
@@ -6725,16 +6906,22 @@ function enrichProjectsForViewer(projects: any[], currentUser: any) {
       prj.createdById &&
       prj.createdById === currentUser.id
     );
+    const hasExplicitUserScope = Boolean(
+      !isCurrentStepCreatorMode &&
+      Array.isArray(activeCtx?.userIds) &&
+      activeCtx!.userIds.length > 0
+    );
 
     let isMyWorkflowTurn =
       hasWorkflow &&
       !isCompletedOrRejected &&
       (isCreatorRevisionTurn
         ? Boolean(prj.createdById && prj.createdById === currentUser.id)
-        : isCreatorStepMatch || isStructPosMatch || isExplicitUserMatch);
+        : isCreatorStepMatch ||
+          (hasExplicitUserScope ? isExplicitUserMatch : isStructPosMatch || isExplicitUserMatch));
 
     const stepVoteCollMode = currentStepObj?.config?.voteCollectionMode || 'EARLY_DECIDE';
-    const stepLeaveAfterVote = activeCtx?.isRuntimeOverride
+    const stepLeaveAfterVote = isAdHocRt
       ? false
       : Boolean(currentStepObj?.config?.removeFromCartableAfterVote ?? (stepVoteCollMode === 'WAIT_ALL'));
     if (

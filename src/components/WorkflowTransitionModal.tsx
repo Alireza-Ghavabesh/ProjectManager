@@ -75,17 +75,19 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
     project.status === 'NEEDS_REVISION' && Number(rawStepOrder) === 0;
   const currentStepIndex = isCreatorRevisionTurn ? 0 : Math.max(0, rawStepOrder - 1);
   const rt = project.runtimeRouting && project.runtimeRouting.active ? project.runtimeRouting : null;
+  const isScopedRuntimeEntry = Boolean(rt && rt.isScopedStepEntry);
+  const isAdHocRuntimeHop = Boolean(rt && !rt.isScopedStepEntry);
   const currentStep = isCreatorRevisionTurn ? undefined : steps[currentStepIndex];
   const nextStep = isCreatorRevisionTurn ? steps[0] : steps[currentStepIndex + 1];
   const logs = project.workflowLogs || [];
   const stepProgress = project.currentStepApprovalProgress;
-  const currentApprovalMode = rt ? 'SINGLE' : (currentStep?.config?.approvalMode || stepProgress?.mode || 'SINGLE');
-  const currentRevisionMode = rt ? 'SINGLE' : (currentStep?.config?.revisionMode || stepProgress?.revisionMode || 'SINGLE');
-  const currentRejectMode = rt ? 'SINGLE' : (currentStep?.config?.rejectMode || stepProgress?.rejectMode || 'SINGLE');
-  const currentVoteCollectionMode = rt
+  const currentApprovalMode = isAdHocRuntimeHop ? 'SINGLE' : (currentStep?.config?.approvalMode || stepProgress?.mode || 'SINGLE');
+  const currentRevisionMode = isAdHocRuntimeHop ? 'SINGLE' : (currentStep?.config?.revisionMode || stepProgress?.revisionMode || 'SINGLE');
+  const currentRejectMode = isAdHocRuntimeHop ? 'SINGLE' : (currentStep?.config?.rejectMode || stepProgress?.rejectMode || 'SINGLE');
+  const currentVoteCollectionMode = isAdHocRuntimeHop
     ? 'EARLY_DECIDE'
     : (currentStep?.config?.voteCollectionMode || stepProgress?.voteCollectionMode || 'EARLY_DECIDE');
-  const leavesCartable = rt
+  const leavesCartable = isAdHocRuntimeHop
     ? false
     : Boolean(currentStep?.config?.removeFromCartableAfterVote ?? (currentVoteCollectionMode === 'WAIT_ALL'));
   const hasCurrentUserVotedInStep = Boolean(
@@ -153,10 +155,11 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
       project.createdById === currentUser.id
   );
 
-  const configuredAllowedActions: ('APPROVE' | 'REVISION' | 'REJECT')[] =
-    currentStep?.config?.allowedActions && currentStep.config.allowedActions.length > 0
-      ? currentStep.config.allowedActions
-      : ['APPROVE', 'REVISION', 'REJECT'];
+  const configuredAllowedActions: ('APPROVE' | 'REVISION' | 'REJECT')[] = isAdHocRuntimeHop
+    ? ['APPROVE', 'REVISION']
+    : currentStep?.config?.allowedActions && currentStep.config.allowedActions.length > 0
+    ? currentStep.config.allowedActions
+    : ['APPROVE', 'REVISION', 'REJECT'];
   const allowApprove = isCreatorRevisionTurn || isAdminOverriding || configuredAllowedActions.includes('APPROVE');
   const allowRevision = !isCreatorRevisionTurn && (isAdminOverriding || configuredAllowedActions.includes('REVISION'));
   const allowReject = isCreatorRevisionTurn || isAdminOverriding || configuredAllowedActions.includes('REJECT');
@@ -189,7 +192,7 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
 
   const showQuorumBar =
     Boolean(stepProgress) &&
-    !rt &&
+    !isAdHocRuntimeHop &&
     !isCreatorRevisionTurn &&
     (currentApprovalMode === 'MAJORITY' ||
       currentApprovalMode === 'ALL' ||
@@ -201,7 +204,7 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
     !isCompletedOrRejected;
 
   const matchedConditionalRule = useMemo(() => {
-    if (rt || isCreatorRevisionTurn || currentStep?.config?.approveTarget !== 'CONDITIONAL_RULES') {
+    if (isAdHocRuntimeHop || isCreatorRevisionTurn || currentStep?.config?.approveTarget !== 'CONDITIONAL_RULES') {
       return null;
     }
     return findMatchingWorkflowFieldRule(
@@ -223,11 +226,11 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
       },
       currentStep.config.fieldRoutingRules
     );
-  }, [rt, isCreatorRevisionTurn, currentStep, project, attachments.length]);
+  }, [isAdHocRuntimeHop, isCreatorRevisionTurn, currentStep, project, attachments.length]);
 
   const isMandatoryDynamicPicker = Boolean(
     !isCreatorRevisionTurn &&
-      !rt &&
+      !isAdHocRuntimeHop &&
       (currentStep?.config?.approveTarget === 'DYNAMIC_PICKER' ||
         (currentStep?.config?.approveTarget === 'CONDITIONAL_RULES' &&
           ((matchedConditionalRule && matchedConditionalRule.targetKind === 'DYNAMIC_PICKER') ||
@@ -237,10 +240,21 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
   const canOptionalDynamicOverride = Boolean(
     !isCreatorRevisionTurn &&
       !isMandatoryDynamicPicker &&
-      (rt
-        ? rt.afterAction === 'DYNAMIC_CHAIN' || isAdminOverriding
+      (isAdHocRuntimeHop
+        ? rt?.afterAction === 'DYNAMIC_CHAIN' || isAdminOverriding
+        : isScopedRuntimeEntry
+        ? rt?.afterAction === 'DYNAMIC_CHAIN' || currentStep?.config?.allowDynamicTargetOverride || isAdminOverriding
         : currentStep?.config?.allowDynamicTargetOverride || isAdminOverriding)
   );
+
+  const resolvedDefaultAfterAction = (() => {
+    const dyn = currentStep?.config?.dynamicRouting;
+    if (!dyn?.defaultAfterAction) return 'NEXT_STEP' as const;
+    if (dyn.defaultAfterAction === 'RETURN_TO_SENDER_STEP' && !dyn.explicitInquiryReturn) {
+      return 'NEXT_STEP' as const;
+    }
+    return dyn.defaultAfterAction as DynamicTargetDraft['afterAction'];
+  })();
 
   const [useDynamicOverride, setUseDynamicOverride] = useState(false);
   const [dynamicDraft, setDynamicDraft] = useState<DynamicTargetDraft>(() => ({
@@ -253,9 +267,7 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
     taskTitle: '',
     customNote: '',
     priority: 'NORMAL',
-    afterAction:
-      (currentStep?.config?.dynamicRouting?.defaultAfterAction as DynamicTargetDraft['afterAction']) ||
-      'RETURN_TO_SENDER_STEP',
+    afterAction: resolvedDefaultAfterAction,
     continuationStepOrder: nextStep?.stepOrder || steps[0]?.stepOrder || 1,
   }));
 
@@ -272,9 +284,7 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
       taskTitle: '',
       customNote: '',
       priority: 'NORMAL',
-      afterAction:
-        (currentStep?.config?.dynamicRouting?.defaultAfterAction as DynamicTargetDraft['afterAction']) ||
-        'RETURN_TO_SENDER_STEP',
+      afterAction: resolvedDefaultAfterAction,
       continuationStepOrder: nextStep?.stepOrder || steps[0]?.stepOrder || 1,
     });
   }, [project.id, rawStepOrder]);
@@ -288,7 +298,7 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
     if (isCreatorRevisionTurn) {
       return steps[0] ? `به گام ۱: ${steps[0].title}` : 'به گام اول گردش کار';
     }
-    if (rt) {
+    if (isAdHocRuntimeHop && rt) {
       if (useDynamicOverride && showDynamicPickerNow) {
         return 'ارسال به مقصد انتخاب‌شده';
       }
@@ -304,6 +314,17 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
         return cStep ? `به گام ${cStep.stepOrder}: ${cStep.title}` : `به گام ${rt.continuationStepOrder}`;
       }
       return nextStep ? `به: ${nextStep.title}` : 'تصویب نهایی';
+    }
+    if (isScopedRuntimeEntry && rt) {
+      if (rt.afterAction === 'DYNAMIC_CHAIN') {
+        return useDynamicOverride && showDynamicPickerNow
+          ? 'ارسال به مقصد انتخاب‌شده'
+          : 'انتخاب مقصد بعدی';
+      }
+      if (rt.afterAction === 'CUSTOM_STEP' && rt.continuationStepOrder) {
+        const cStep = steps.find((s) => s.stepOrder === rt.continuationStepOrder);
+        return cStep ? `به گام ${cStep.stepOrder}: ${cStep.title}` : `به گام ${rt.continuationStepOrder}`;
+      }
     }
     const cfg = currentStep?.config;
     if (cfg?.approveBehavior === 'RECORD_AND_WAIT' && !cfg?.hasGateway) {
@@ -393,15 +414,18 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
     return 'رد و خروج از گردش کار';
   })();
 
-  const approveBtnLabel =
-    currentStep?.config?.actionLabels?.APPROVE?.trim() ||
-    currentStep?.config?.customSubmitButtonLabel?.trim() ||
-    currentStep?.config?.dynamicRouting?.customButtonLabel?.trim() ||
-    (currentApprovalMode === 'MAJORITY'
-      ? 'رای موافق (نصاب اکثریت)'
-      : showQuorumBar
-      ? 'ثبت تایید من در این مرحله'
-      : 'تایید و ارجاع');
+  const approveBtnLabel = isAdHocRuntimeHop
+    ? rt?.afterAction === 'RETURN_TO_SENDER_STEP'
+      ? 'تایید و بازگشت پاسخ'
+      : 'تایید و ارجاع'
+    : currentStep?.config?.actionLabels?.APPROVE?.trim() ||
+      currentStep?.config?.customSubmitButtonLabel?.trim() ||
+      currentStep?.config?.dynamicRouting?.customButtonLabel?.trim() ||
+      (currentApprovalMode === 'MAJORITY'
+        ? 'رای موافق (نصاب اکثریت)'
+        : showQuorumBar
+        ? 'ثبت تایید من در این مرحله'
+        : 'تایید و ارجاع');
   const revisionBtnLabel =
     currentStep?.config?.actionLabels?.REVISION?.trim() ||
     (currentRevisionMode === 'MAJORITY'
@@ -555,6 +579,9 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
               customNote: dynamicDraft.customNote.trim() || undefined,
               priority: dynamicDraft.priority,
               afterAction: dynamicDraft.afterAction,
+              explicitAfterActionChoice: Boolean(
+                currentStep?.config?.dynamicRouting?.allowSenderChooseAfterAction || isAdminOverriding
+              ),
               continuationStepOrder:
                 dynamicDraft.afterAction === 'CUSTOM_STEP'
                   ? dynamicDraft.continuationStepOrder || undefined
@@ -1158,7 +1185,7 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
           )}
 
           {/* Active Runtime Dynamic Routing Info Banner */}
-          {rt && !isCompletedOrRejected && (
+          {rt && (!isScopedRuntimeEntry || Boolean(rt.customNote)) && !isCompletedOrRejected && (
             <div
               className={`p-3.5 rounded-2xl border text-xs space-y-1.5 ${
                 rt.priority === 'IMMEDIATE'
@@ -1172,8 +1199,9 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
                 <span className="font-black flex items-center gap-1.5">
                   <Route className="w-4 h-4 shrink-0" />
                   <span>
-                    ارجاع / استعلام مستقیم در کارتابل
-                    {rt.assignedByName ? ` از طرف ${rt.assignedByName}` : ''}
+                    {isScopedRuntimeEntry
+                      ? `ارجاع مستقیم${rt.assignedByName ? ` از طرف ${rt.assignedByName}` : ''}`
+                      : `ارجاع / استعلام مستقیم در کارتابل${rt.assignedByName ? ` از طرف ${rt.assignedByName}` : ''}`}
                   </span>
                 </span>
                 {rt.priority && rt.priority !== 'NORMAL' && (
@@ -1188,25 +1216,22 @@ export const WorkflowTransitionModal: React.FC<WorkflowTransitionModalProps> = (
                   </span>
                 )}
               </div>
-              {rt.matchedRuleLabel && (
-                <div className="text-[11px] font-semibold">
-                  قانون شرطی فعال: <span className="font-black">«{rt.matchedRuleLabel}»</span>
-                </div>
-              )}
               {rt.customNote && (
                 <div className="p-2 rounded-xl bg-white/80 border border-current/15 text-[11px] font-medium">
                   یادداشت ارجاع‌دهنده: «{rt.customNote}»
                 </div>
               )}
-              <div className="text-[11px] opacity-90">
-                پس از تایید شما: <strong>{approveTargetLabel}</strong>
-              </div>
+              {!isScopedRuntimeEntry && (
+                <div className="text-[11px] opacity-90">
+                  پس از تایید شما: <strong>{approveTargetLabel}</strong>
+                </div>
+              )}
             </div>
           )}
 
           {/* Live Conditional Field Routing Preview */}
           {action === 'FORWARD' &&
-            !rt &&
+            !isAdHocRuntimeHop &&
             !isCreatorRevisionTurn &&
             !isCompletedOrRejected &&
             currentStep?.config?.approveTarget === 'CONDITIONAL_RULES' && (

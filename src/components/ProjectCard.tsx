@@ -360,12 +360,18 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
         isCreatorAssignedStep ||
         (isMyTurnInWorkflow && currentStep?.config?.allowAttachmentUploadInStep !== false))
   );
+  const rt = project.runtimeRouting && project.runtimeRouting.active ? project.runtimeRouting : null;
+  const isAdHocRuntimeHop = Boolean(rt && !rt.isScopedStepEntry);
   const singleStepActionLabel =
     !isCreatorRevisionTurn
-      ? currentStep?.config?.actionLabels?.APPROVE?.trim() ||
-        currentStep?.config?.customSubmitButtonLabel?.trim() ||
-        currentStep?.config?.dynamicRouting?.customButtonLabel?.trim() ||
-        null
+      ? isAdHocRuntimeHop
+        ? rt?.afterAction === 'RETURN_TO_SENDER_STEP'
+          ? 'تایید و بازگشت پاسخ'
+          : 'تایید و ارجاع'
+        : currentStep?.config?.actionLabels?.APPROVE?.trim() ||
+          currentStep?.config?.customSubmitButtonLabel?.trim() ||
+          currentStep?.config?.dynamicRouting?.customButtonLabel?.trim() ||
+          null
       : null;
   const hasCurrentUserApproved = Boolean(project.currentStepApprovalProgress?.hasCurrentUserApproved);
   const hasCurrentUserRequestedRevision = Boolean(
@@ -511,7 +517,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                     ? ` · ${project.currentPositionTitle}`
                     : ''}
                 </span>
-                  {project.runtimeRouting?.active && (
+                  {project.runtimeRouting?.active && !project.runtimeRouting?.isScopedStepEntry && (
                     <span
                       className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
                         project.runtimeRouting.priority === 'IMMEDIATE'
@@ -754,7 +760,7 @@ export const ProjectCard: React.FC<ProjectCardProps> = ({
                   کار فعلی: {project.currentTaskTitle}
                 </span>
               )}
-              {project.runtimeRouting?.active && !isCompletedOrRejected && (
+              {project.runtimeRouting?.active && !project.runtimeRouting?.isScopedStepEntry && !isCompletedOrRejected && (
                 <span
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border ${
                     project.runtimeRouting.priority === 'IMMEDIATE'

@@ -322,6 +322,7 @@ export interface WorkflowDynamicRoutingConfig {
   allowCreatorTarget?: boolean;
   allowEndApproved?: boolean;
   defaultAfterAction?: 'NEXT_STEP' | 'RETURN_TO_SENDER_STEP' | 'DYNAMIC_CHAIN' | 'END_APPROVED';
+  explicitInquiryReturn?: boolean;
   allowSenderChooseAfterAction?: boolean;
   allowCustomTaskTitle?: boolean;
   promptTitle?: string;
@@ -332,6 +333,8 @@ export interface WorkflowDynamicRoutingConfig {
 export interface RuntimeRoutingOverride {
   active: boolean;
   mode: 'POSITIONS' | 'USERS' | 'CREATOR' | 'HYBRID';
+  isScopedStepEntry?: boolean;
+  targetStepOrder?: number | null;
   positionRefs?: Array<{ positionId: string; structureId?: string | null }>;
   userIds?: string[];
   taskTitle?: string | null;

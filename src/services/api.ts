@@ -699,6 +699,7 @@ class ApiService {
         customNote?: string;
         priority?: 'NORMAL' | 'URGENT' | 'IMMEDIATE';
         afterAction?: 'NEXT_STEP' | 'RETURN_TO_SENDER_STEP' | 'DYNAMIC_CHAIN' | 'END_APPROVED' | 'CUSTOM_STEP';
+        explicitAfterActionChoice?: boolean;
         continuationStepOrder?: number;
       };
     }
